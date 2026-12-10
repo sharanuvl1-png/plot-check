@@ -115,6 +115,18 @@ function autoChecks(p) {
     const lag = (ref - et) / 864e5;
     if (lag > 30) add("warn", "EC is out of date", `It ends ${Math.round(lag)} days before ${dd ? "the deal date" : "today"}. Take a fresh EC just before registration.`, "ec");
   }
+  // deeds vs EC
+  const ecs = docs.filter(d => d.type === "ec" && d.text), squash = x => (x || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (ecs.length) {
+    const ecT = squash(ecs.map(d => d.text).join(" "));
+    const refs = uniq([...docs.filter(d => d.deed && d.deed.regNo).map(d => d.deed.regNo), ...(p.chain || []).map(c => c.ref).filter(Boolean)]);
+    refs.forEach(r => { const k = squash(r), tail = (r.match(/(\d{3,6})-(\d{4})/) || [])[0];
+      if (ecT.includes(k) || (tail && ecT.includes(squash(tail)))) add("ok", `Document ${r} appears in the EC`, "The registered deed shows up in the encumbrance certificate.", "ec");
+      else add("bad", `Document ${r} not found in the EC`, "A registered sale should appear in the EC for its period. Check the EC period covers the deed date, or take a fresh EC. If it still isn't there, stop and ask your advocate.", "ec"); });
+    docs.filter(d => d.deed && d.deed.vendor).forEach(d => { const last = d.deed.vendor.split(" ").filter(w => w.length > 2).pop();
+      if (last && !ecT.includes(squash(last))) add("warn", `Seller ${d.deed.vendor} not seen in the EC`, "The EC should show the transactions by the current and earlier owners. The name may be spelled differently or in Kannada: check by eye.", "ec"); });
+    if (et) docs.filter(d => d.deed && d.date).forEach(d => { const dt = new Date(d.date); if (!isNaN(dt) && (dt > et || (ef && dt < ef))) add("warn", `Deed dated ${fmtD(d.date)} is outside the EC period`, "Take an EC that covers this date.", "ec"); });
+  }
   // price
   const price = num(f.price), gv = num(f.gv);
   if (price && gv && ext) {
@@ -225,6 +237,7 @@ async function readOne(f, p) {
   if (type === "ec") {
     const fm = text.match(/from\s*date\s*:?\s*(\d{2})[-\/.](\d{2})[-\/.](\d{4})/i), tm = text.match(/to\s*date\s*:?\s*(\d{2})[-\/.](\d{2})[-\/.](\d{4})/i);
     if (fm) d.from = `${fm[3]}-${fm[2]}-${fm[1]}`; if (tm) d.to = `${tm[3]}-${tm[2]}-${tm[1]}`;
+    if (!fm || !tm) { const pm = text.match(/(?:period|from)\D{0,15}(\d{2})[-\/.](\d{2})[-\/.](\d{4})\s*(?:to|till|upto|-)\s*(\d{2})[-\/.](\d{2})[-\/.](\d{4})/i); if (pm) { d.from = `${pm[3]}-${pm[2]}-${pm[1]}`; d.to = `${pm[6]}-${pm[5]}-${pm[4]}`; } }
   }
   return { doc: d };
 }
@@ -353,6 +366,7 @@ function vPlot() {
   <div class="card">${bad.length ? `<ul class="chk">${bad.map(c => li(c, "⛔")).join("")}</ul>` : '<p class="muted small" style="margin:0">None found so far.</p>'}</div>
   <h2 id="checks">⚠️ Things to check ${warn.length ? `<span class="pill p-warn">${warn.length}</span>` : ""}</h2>
   <div class="card">${warn.length ? `<ul class="chk">${warn.map(c => li(c, "⚠️")).join("")}</ul>` : '<p class="muted small" style="margin:0">Nothing to check so far.</p>'}</div>
+  ${bad.length + warn.length ? `<div class="btns"><a class="btn pri" href="#docs/ask">💬 Ask the seller about these</a></div>` : ""}
   <h2 id="missing">📂 Documents still missing ${miss.length ? `<span class="pill p-info">${miss.length}</span>` : ""}</h2>
   <div class="card">${miss.length ? `<ul class="chk">${miss.map(n => `<li><span class="ico">○</span><div class="grow"><b>${esc(n[1])}</b><div class="small muted">${esc(n[2])}${n[3] ? ` Get it: ${linkHtml(n[3])}` : " Ask the seller."}</div></div></li>`).join("")}</ul><div class="btns" style="margin-bottom:0"><a class="btn sm" href="#docs/ask">📋 Ask the seller on WhatsApp</a></div>` : '<p class="muted small" style="margin:0">You have every main document. 👍</p>'}</div>
   ${ok.length || deeds.some(d => (d.good || []).length) ? `<details class="card"><summary><b>✅ Looks fine (${ok.length + deeds.reduce((a, d) => a + (d.good || []).length, 0)})</b></summary><ul class="chk">${ok.map(c => li(c, "✅")).join("")}${deeds.map(d => (d.good || []).map(g => `<li><span class="ico">✅</span><div class="small">${esc(g)}</div></li>`).join("")).join("")}</ul></details>` : ""}
@@ -606,10 +620,30 @@ function askList(p) {
   L.push("Draft sale deed for my advocate to review");
   return L;
 }
+function sellerQs(p) {
+  const ch = autoChecks(p).filter(c => c.lvl === "bad" || (c.lvl === "warn" && !/not entered|not built|not yet/i.test(c.title)));
+  ch.sort((a, b) => (a.lvl === "bad" ? 0 : 1) - (b.lvl === "bad" ? 0 : 1));
+  const Q = [[/couldn't find|only \d of 4|no witnesses|mentions cash|document number on/i, null],
+    [/no mutation noted for (.+)/i, m => `Was the khata / RTC mutated after the transfer (${m[1]})? Please share the mutation (MR) extract.`],
+    [/no document number for the \w+ (.+)/i, m => `What is the registered document number for the transfer ${m[1]}? Please share a copy.`],
+    [/no reference to the land conversion/i, () => "Please share the DC land conversion order, and can its number be cited in the sale deed?"],
+    [/no reference to the layout approval/i, () => "Please share the layout approval, and can it be cited in the sale deed?"],
+    [/no reference to the site release/i, () => "Please share the site release order for this site."],
+    [/no indemnity/i, () => "Will you add an indemnity clause covering any defect in title?"],
+    [/khata transfer|help transfer the khata/i, () => "Will you add a clause that you will sign and cooperate for the khata transfer within a fixed time?"],
+    [/more than one place of execution/i, () => "The deed names more than one place of execution. Can this be corrected?"],
+    [/not found in the ec/i, () => "A registered deed doesn't appear in the EC. Can you share an EC covering that date?"],
+    [/ec is out of date|ec covers only/i, () => "Please share a fresh EC covering at least the last 30 years."],
+    [/mortgage|loan|bank/i, () => "Was there ever a loan on this property? Please share the loan closure letter and release deed."],
+    [/survey number differs/i, () => "The survey numbers differ between documents. Please explain the old and new numbers (hissa split) with the record."],
+    [/seller .* not seen in the ec/i, () => "The seller's name doesn't show in the EC. Please explain."]];
+  return uniq(ch.map(c => { for (const [re, fn] of Q) { const m = c.title.match(re); if (m) return fn ? fn(m) : null; } return `${c.title.replace(/^Deed[^:]*:\s*/, "In the sale deed: ").replace(/\.$/, "")}. Please explain.`; }).filter(Boolean)).slice(0, 12);
+}
 function vAsk() {
-  const p = plot(), L = askList(p);
-  const txt = "Hello. Before we go ahead with the plot" + (p.f.site ? ` (site ${p.f.site})` : "") + ", please share copies of these documents for my advocate to check:\n" + L.map((x, i) => `${i + 1}. ${x}`).join("\n") + "\nThank you.";
-  app.innerHTML = `<h1>Ask the seller</h1><p class="muted small">Send this list before you pay any advance. Tick each one as it arrives.</p>
+  const p = plot(), L = askList(p), Q = sellerQs(p);
+  const txt = "Hello. Before we go ahead with the plot" + (p.f.site ? ` (site ${p.f.site})` : "") + ", please share copies of these documents for my advocate to check:\n" + L.map((x, i) => `${i + 1}. ${x}`).join("\n") + (Q.length ? "\n\nI also have some questions from the documents so far:\n" + Q.map((x, i) => `${i + 1}. ${x}`).join("\n") : "") + "\nThank you.";
+  app.innerHTML = `<h1>Ask the seller</h1><p class="muted small">Send this before you pay any advance. Tick each one as it arrives.</p>
+  ${Q.length ? `<h2>💬 Questions from what we found (${Q.length})</h2><div class="card"><ol class="small">${Q.map(q => `<li>${esc(q)}</li>`).join("")}</ol></div><h2>📂 Documents to ask for</h2>` : ""}
   <div class="btns"><a class="btn pri" href="https://wa.me/?text=${encodeURIComponent(txt)}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn" id="copyAsk">Copy</button><a class="btn" href="#docs">Back to documents</a></div>
   <div class="card"><ul class="chk">${L.map((x, i) => `<li><input type="checkbox" id="a${i}" ${p.asked && p.asked[i] ? "checked" : ""}><label for="a${i}" class="grow">${esc(x)}</label></li>`).join("")}</ul></div>`;
   $("#copyAsk").onclick = () => navigator.clipboard?.writeText(txt).then(() => toast("Copied"), () => toast("Copy not allowed here"));
@@ -703,7 +737,9 @@ function guessType(t, name) {
     tax: [/tax receipt|challan|ರಸೀದಿ/g]
   };
   let best = "other", bs = 0;
-  for (const k in R) { const sc = R[k].reduce((a, re) => a + Math.min(5, (s.match(re) || []).length), 0) * (k === "deed" ? 1.2 : 1); if (sc > bs) { bs = sc; best = k; } }
+  const head = t.slice(0, 300).toLowerCase(); let first = "", fi = 1e9;
+  for (const k in R) { const i = head.search(new RegExp(R[k][0].source)); if (i >= 0 && i < fi) { fi = i; first = k; } }
+  for (const k in R) { const sc = R[k].reduce((a, re) => a + Math.min(5, (s.match(re) || []).length), 0) * (k === "deed" ? 1.2 : 1) + (k === first ? 3 : 0); if (sc > bs) { bs = sc; best = k; } }
   return bs >= 1 ? best : "other";
 }
 const WORDN = s => parseFloat(String(s).replace(/[;,]/g, "").replace(/\/-?$/, ""));
