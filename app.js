@@ -44,7 +44,7 @@ function nameMatch(a, b) {
   const hit = s.filter(t => l.some(u => u === t || (t.length > 3 && u.length > 3 && (u.startsWith(t.slice(0, 4)) || t.startsWith(u.slice(0, 4)))))).length;
   return hit / s.length >= 0.67;
 }
-function normSy(s) { return String(s || "").toLowerCase().replace(/survey|sy|no|number|[\s.:]/g, "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""); }
+function normSy(s) { return String(s || "").toLowerCase().replace(/survey|sy|no|number|[\s.:]/g, "").replace(/\\/g, "/").replace(/\/\//g, "/*/").replace(/^\/+|\/+$/g, ""); }
 function syMatch(a, b) {
   const A = normSy(a), B = normSy(b); if (!A || !B) return null;
   if (A === B) return true;
@@ -134,6 +134,7 @@ function autoChecks(p) {
   STAGES.forEach(st => stageItems(st, p).forEach(it => { if (p.st[st.id + "." + it.id] === "bad") add("bad", it.t, (p.notes[st.id + "." + it.id] || "Marked as a problem in the checklist."), st.id); }));
   // scan findings
   docs.forEach(d => (d.flags || []).forEach(fl => add("warn", `${docName(d.type)}: ${fl}`, "Found when reading the file. Check it.", "title")));
+  docs.forEach(d => (d.review || []).forEach(rv => { const [l, m] = rv.split("|"); add(l === "bad" ? "bad" : l === "warn" ? "warn" : "info", `Deed${d.ref ? " " + d.ref : ""}: ${m}`, "From reading the sale deed. Check it on the document.", "deed"); }));
   return out;
 }
 function verdict(p) {
@@ -208,8 +209,26 @@ function speakSummary(p, v, ch) {
   speechSynthesis.speak(u);
 }
 
+// ---------- files shared from WhatsApp etc. (Android share target) ----------
+let pendingShare = null;
+async function takeShared() {
+  try { const c = await caches.open("plotcheck-share"); const keys = await c.keys(); const files = [];
+    for (const k of keys) { const r = await c.match(k); const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get("x-name") || "shared"), { type: b.type })); await c.delete(k); }
+    return files; } catch (e) { return []; }
+}
+async function vShare() {
+  const files = await takeShared();
+  if (!files.length) { app.innerHTML = `<div class="card empty">Nothing was shared. Share photos or PDFs to Plot Check from WhatsApp or your gallery.</div>`; return; }
+  pendingShare = files;
+  app.innerHTML = `<h1>${files.length} file${files.length > 1 ? "s" : ""} received</h1><p class="muted">Which plot are they for?</p>` +
+    S.plots.map(p => `<div class="card"><a class="stage" href="#docs" data-open="${p.id}"><span class="ic">📍</span><b class="grow">${esc(p.name)}</b><span>›</span></a></div>`).join("") +
+    `<div class="btns"><a class="btn pri" href="#new">+ New plot</a></div>`;
+  app.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { S.cur = a.dataset.open; save(); });
+}
+
 // ---------- routing ----------
-const TABS = [["plot", "Summary"], ["details", "Details"], ["docs", "Documents"], ["chain", "Title chain"], ["steps", "Steps"], ["sites", "Websites"], ["cost", "Costs"], ["report", "Report"]];
+const TABS = [["plot", "Summary", "🏠"], ["docs", "Documents", "📄"], ["chain", "Title chain", "🔗"], ["steps", "Steps", "✅"], ["details", "Details", "✏️"], ["sites", "Websites", "🌐"], ["cost", "Costs", "₹"], ["report", "Report", "📑"]];
+const BNAV = ["plot", "docs", "chain", "steps"];
 function go(h) { location.hash = h; }
 window.addEventListener("hashchange", render);
 function render() {
@@ -221,15 +240,24 @@ function render() {
   $("#back").hidden = r === "home";
   $("#title").textContent = inPlot ? (p.name || "Plot") : "Plot Check";
   $("#subtitle").textContent = inPlot ? [AREAS.find(x => x.id === p.area)?.name, KINDS.find(x => x.id === p.kind)?.name].filter(Boolean).join(" · ") : "Karnataka plot verification";
-  if (inPlot) $("#tabs").innerHTML = TABS.map(t => `<a href="#${t[0]}" class="${(r === t[0] || (r === "stage" && t[0] === "steps")) ? "on" : ""}">${t[1]}</a>`).join("");
-  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, chain: vChain, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout }[r] || vHome;
-  if (inPlot || ["home", "new", "portals", "flags", "about"].includes(r)) V(a); else vHome();
+  const cur = r === "stage" ? "steps" : r;
+  document.body.classList.toggle("inplot", !!inPlot);
+  if (inPlot) {
+    $("#tabs").innerHTML = TABS.map(t => `<a href="#${t[0]}" class="${cur === t[0] ? "on" : ""}"><span>${t[2]}</span>${t[1]}</a>`).join("");
+    const more = !BNAV.includes(cur);
+    $("#bnav").innerHTML = BNAV.map(k => { const t = TABS.find(x => x[0] === k); return `<a href="#${k}" class="${cur === k ? "on" : ""}"><span class="bi">${t[2]}</span>${t[1].replace("Title chain", "Chain")}</a>`; }).join("") + `<button id="moreBtn" class="${more ? "on" : ""}"><span class="bi">⋯</span>More</button>`;
+    $("#moreBtn").onclick = () => { const sh = $("#sheet"); sh.innerHTML = `<div class="sheetin">${TABS.filter(t => !BNAV.includes(t[0])).map(t => `<a href="#${t[0]}"><span class="bi">${t[2]}</span>${t[1]}</a>`).join("")}</div>`; sh.hidden = false; };
+  }
+  $("#bnav").hidden = !inPlot; $("#sheet").hidden = true;
+  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, chain: vChain, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout, share: vShare }[r] || vHome;
+  if (inPlot || ["home", "new", "portals", "flags", "about", "share"].includes(r)) V(a); else vHome();
   window.scrollTo(0, 0);
   const on = $("#tabs a.on"); if (on) on.scrollIntoView({ inline: "center", block: "nearest" });
 }
 $("#back").onclick = () => { const r = location.hash.slice(1).split("/")[0]; go(r === "stage" ? "steps" : (TABS.some(t => t[0] === r) && r !== "plot") ? "plot" : "home"); };
 $("#menuBtn").onclick = e => { e.stopPropagation(); $("#menu").hidden = !$("#menu").hidden; };
 document.addEventListener("click", e => { if (!e.target.closest("#menu")) $("#menu").hidden = true; });
+document.addEventListener("click", e => { if (e.target.id === "sheet" || e.target.closest(".sheetin a")) $("#sheet").hidden = true; });
 $("#menu").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.go) go(b.dataset.go);
@@ -258,17 +286,27 @@ function exportData() {
 function vHome() {
   S.cur = S.cur && plot() ? S.cur : null;
   const list = S.plots.map(p => { const pr = progress(p), v = verdict(p);
-    return `<div class="card"><a class="stage" href="#plot" data-open="${p.id}"><span class="ic">📍</span><div class="grow"><h3>${esc(p.name || "Untitled plot")}</h3>
+    const sc = riskScore(p, autoChecks(p), pr);
+    return `<div class="card plotcard"><a class="stage" href="#plot" data-open="${p.id}">${ring(sc)}<div class="grow"><h3>${esc(p.name || "Untitled plot")}</h3>
     <div class="small muted">${esc([AREAS.find(x => x.id === p.area)?.name, KINDS.find(x => x.id === p.kind)?.name].join(" · "))}</div>
     <div class="prog"><i style="width:${pr.pct}%"></i></div><span class="pill ${v.cls.replace("v-", "p-")}">${esc(v.t)}</span></div></a></div>`; }).join("");
   app.innerHTML = `
-  <h1>Check a plot before you buy</h1>
-  <p class="muted">Enter what you know and what the documents say. The app checks them against each other, tells you what's missing, and gives you the official website for every step, with what to type in.</p>
-  <div class="btns"><a class="btn pri" href="#new">+ New plot</a>${S.plots.length ? "" : '<button class="btn" id="demo">Try a sample plot</button>'}<a class="btn" href="#portals">Official websites</a><a class="btn" href="#flags">Red flags</a></div>
-  ${list || `<div class="card empty"><p><b>No plots yet.</b></p><p class="muted">Start with the plot you are thinking of buying.</p></div>`}
+  <section class="hero">
+    <svg class="heroart" viewBox="0 0 120 90" aria-hidden="true"><rect x="14" y="16" width="92" height="58" rx="4" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="6 5"/><circle cx="14" cy="16" r="5" fill="#f2b84b"/><circle cx="106" cy="16" r="5" fill="#f2b84b"/><circle cx="14" cy="74" r="5" fill="#f2b84b"/><circle cx="106" cy="74" r="5" fill="#f2b84b"/><path d="M42 46l12 12 24-26" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <p class="eyebrow">Your pocket property lawyer</p>
+    <h1>Check every paper before you pay</h1>
+    <p>Title, RTC, khata, EC, approvals, court cases and the sale deed, for plots in Bengaluru, Kalaburagi and village layouts.</p>
+    <div class="btns"><a class="btn pri big" href="#new">＋ Check a new plot</a>${S.plots.length ? "" : '<button class="btn ghost" id="demo">See a sample</button>'}</div>
+  </section>
+  <div class="feat">
+    <a href="#new" class="ft"><span>📷</span><b>Read seller's photos</b><small>WhatsApp images, scans, PDFs. English and Kannada.</small></a>
+    <a href="#portals" class="ft"><span>🌐</span><b>Official websites</b><small>Bhoomi, RD GIS, Kaveri, e-Swathu, eCourts</small></a>
+    <a href="#flags" class="ft"><span>🚩</span><b>Red flags</b><small>When to stop and call your advocate</small></a>
+  </div>
+  ${S.plots.length ? `<h2>Your plots</h2>` : ""}${list}
   ${installCard()}
-  <div class="card"><h3>⚖️ Let Claude do the lookups</h3><p class="small muted">In Claude, say "run a property check" with the village, survey number and your documents folder. Claude opens these official sites in your browser (you do the logins and captchas), reads the results and your documents, and gives you a lawyer-style report plus a file you restore here (⋯ › Restore a backup). Still get a licensed advocate's sign-off before you pay.</p></div>
-  <p class="small muted">Everything stays on this phone or computer. Use "Back up my data" in the ⋯ menu to keep a copy. This app is a checklist, not legal advice.</p>`;
+  <div class="card soft"><h3>⚖️ Let Claude do the lookups</h3><p class="small muted">In Claude, say "run a property check" with the village, survey number and your documents folder. Claude opens these official sites in your browser (you do the logins and captchas), reads the results and your documents, and gives you a lawyer-style report plus a file you restore here (⋯ › Restore a backup). Still get a licensed advocate's sign-off before you pay.</p></div>
+  <p class="small muted center">Everything stays on this device. Back up from the ⋯ menu. A checklist, not legal advice.</p>`;
   app.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { S.cur = a.dataset.open; save(); });
   const d = $("#demo"); if (d) d.onclick = () => { const p = demoPlot(); S.plots.unshift(p); S.cur = p.id; save(); go("plot"); };
 }
@@ -288,7 +326,7 @@ function vNew() {
   <div class="btns"><button class="btn pri" id="create">Create</button></div>`;
   $("#create").onclick = () => {
     const p = { id: uid(), name: $("#nName").value.trim() || "My plot", area: $("input[name=area]:checked").value, kind: $("input[name=kind]:checked").value, f: {}, docs: [], chain: [], pays: [], st: {}, notes: {}, created: Date.now() };
-    S.plots.unshift(p); S.cur = p.id; save(); go("details");
+    S.plots.unshift(p); S.cur = p.id; save(); go(pendingShare ? "docs" : "details");
   };
 }
 function vPlot() {
@@ -300,8 +338,13 @@ function vPlot() {
   const sc = riskScore(p, ch, pr);
   app.innerHTML = `
   <div class="verdict ${v.cls}"><div class="row"><div class="grow"><b>${esc(v.t)}</b>${esc(v.d)}</div>${ring(sc)}</div></div>
-  <div class="btns" style="margin-top:-4px"><button class="btn sm" id="speak">🔊 Read aloud</button><a class="btn sm" href="#docs/ask">📋 Ask the seller for documents</a></div>
-  <div class="card"><div class="row"><div class="grow"><b>Steps checked</b><div class="prog"><i style="width:${pr.pct}%"></i></div><span class="small muted">${pr.done} of ${pr.tot} done${pr.bad ? `, ${pr.bad} problem${pr.bad > 1 ? "s" : ""}` : ""}</span></div><a class="btn sm" href="#steps">Open steps</a></div></div>
+  <div class="tiles">
+    <a href="#plot" class="tile t-bad"><b>${ch.filter(c => c.lvl === "bad").length}</b><span>Problems</span></a>
+    <a href="#plot" class="tile t-warn"><b>${ch.filter(c => c.lvl === "warn").length}</b><span>To look into</span></a>
+    <a href="#docs" class="tile"><b>${(p.docs || []).length}</b><span>Documents</span></a>
+    <a href="#steps" class="tile"><b>${pr.pct}%</b><span>Steps done</span></a>
+  </div>
+  <div class="btns"><button class="btn sm" id="speak">🔊 Read aloud</button><a class="btn sm" href="#docs/ask">📋 Ask the seller</a><a class="btn sm" href="#docs">📷 Read documents</a></div>
   ${next.length ? `<h2>Do next</h2><div class="card"><ul class="chk">${next.map(([st, it]) => `<li><span class="ico">${st.icon}</span><div class="grow"><a href="#stage/${st.id}">${esc(it.t)}</a>${it.link ? `<div class="small">${linkHtml(it.link)}</div>` : ""}</div></li>`).join("")}</ul></div>` : ""}
   <h2>Automatic checks</h2>
   <p class="small muted">Worked out from your details, documents and payments. Add more in Details and Documents to get more checks.</p>
@@ -373,9 +416,10 @@ function vAsk() {
 function vDocs(sub) {
   if (sub === "ask") return vAsk();
   const p = plot();
-  app.innerHTML = `<h1>Documents</h1><div class="btns"><a class="btn sm" href="#docs/ask">📋 What to ask the seller for</a></div>
-  <p class="muted small">For each document, note what it says: owner, survey number, area, property ID. The app compares them with your details and with each other. For a PDF with text (most downloads from Kaveri, Bhoomi and e-Swathu), tap "Read a PDF" and it fills what it can find. Files are read on this device only and are not uploaded or stored.</p>
-  <div class="btns"><button class="btn pri" id="addDoc">+ Add document</button><label class="btn">📄 Read a PDF<input type="file" id="pdfIn" accept="application/pdf" hidden></label></div>
+  app.innerHTML = `<h1>Documents</h1>
+  <div class="card soft"><b>📷 Got photos, scans or WhatsApp files from the seller?</b><p class="small muted" style="margin:4px 0 10px">Pick them all at once. The app reads English and Kannada, works out what each document is, checks sale deeds clause by clause, and compares everything with your details. Files stay on this device. On Android you can also share straight from WhatsApp to Plot Check.</p>
+  <label class="btn pri">Read photos or PDFs<input type="file" id="pdfIn" accept="image/*,application/pdf" multiple hidden></label></div>
+  <div class="btns"><button class="btn sm" id="addDoc">＋ Type in a document</button><a class="btn sm" href="#docs/ask">📋 What to ask the seller for</a></div>
   <div id="scan"></div><div id="docList"></div>`;
   const draw = () => {
     $("#docList").innerHTML = (p.docs || []).map((d, i) => `<div class="card" data-i="${i}"><div class="row"><select data-dk="type" class="grow">${DOC_TYPES.map(t => `<option value="${t[0]}" ${d.type === t[0] ? "selected" : ""}>${t[1]}</option>`).join("")}</select><button class="btn sm danger" data-rm>Remove</button></div>
@@ -386,59 +430,180 @@ function vDocs(sub) {
     $("#docList").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { p.docs.splice(+b.closest("[data-i]").dataset.i, 1); save(); draw(); });
   };
   $("#addDoc").onclick = () => { (p.docs = p.docs || []).unshift({ type: "rtc" }); save(); draw(); };
-  $("#pdfIn").onchange = e => { const f = e.target.files[0]; if (f) readPdf(f, p, draw); e.target.value = ""; };
+  $("#pdfIn").onchange = e => { const f = e.target.files; if (f.length) processFiles(f, p, draw); e.target.value = ""; };
+  if (pendingShare && pendingShare.length) { const f = pendingShare; pendingShare = null; processFiles(f, p, draw); }
   draw();
 }
-let pdfjs = null;
-async function readPdf(file, p, draw) {
-  const box = $("#scan");
-  box.innerHTML = `<div class="card">Reading ${esc(file.name)}…</div>`;
-  try {
-    if (!pdfjs) { pdfjs = await import("./vendor/pdf.min.mjs"); pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdf.worker.min.mjs", location.href).href; }
-    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-    let text = ""; const n = Math.min(doc.numPages, 40);
-    for (let i = 1; i <= n; i++) { const pg = await doc.getPage(i); const c = await pg.getTextContent(); text += c.items.map(x => x.str).join(" ") + "\n"; }
-    const found = extract(text, p);
-    if (text.replace(/\s/g, "").length < 40) { box.innerHTML = `<div class="card"><b>No text found in this PDF.</b><p class="small muted">It is probably a scan or photo. Type the key details by hand below.</p></div>`; return; }
-    const type = guessType(text, file.name);
-    box.innerHTML = `<div class="card"><b>Found in ${esc(file.name)}</b> <span class="pill p-info">${esc(docName(type))}?</span>
-    ${found.html}
-    <div class="btns"><button class="btn pri" id="useScan">Add as document</button><button class="btn" id="dropScan">Dismiss</button></div>
-    <p class="small muted">Kannada text in some PDFs doesn't extract cleanly. Check every value against the document.</p></div>`;
-    $("#dropScan").onclick = () => box.innerHTML = "";
-    $("#useScan").onclick = () => { (p.docs = p.docs || []).unshift(Object.assign({ type, file: file.name }, found.pick)); save(); box.innerHTML = ""; draw(); toast("Added. Check the values."); };
-    box.querySelectorAll("[data-set]").forEach(c => c.onclick = () => { const [k, v] = c.dataset.set.split("|"); found.pick[k] = v; box.querySelectorAll(`[data-set^="${k}|"]`).forEach(x => x.style.outline = ""); c.style.outline = "2px solid var(--acc)"; });
-  } catch (err) {
-    box.innerHTML = `<div class="card"><b>Couldn't read that PDF.</b><p class="small muted">${esc(err && err.message || err)}. It may be password protected. Type the details by hand.</p></div>`;
+let pdfjs = null, ocrWorker = null;
+const KN_DIGITS = "೦೧೨೩೪೫೬೭೮೯";
+function normDigits(t) { return t.replace(/[೦-೯]/g, d => KN_DIGITS.indexOf(d)); }
+async function getPdfjs() {
+  if (!pdfjs) { pdfjs = await import("./vendor/pdf.min.mjs"); pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdf.worker.min.mjs", location.href).href; }
+  return pdfjs;
+}
+function loadScript(src) { return new Promise((ok, no) => { if (window.Tesseract) return ok(); const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => no(new Error("Couldn't load the text reader")); document.head.appendChild(s); }); }
+async function getOcr(onProg) {
+  await loadScript("vendor/tess/tesseract.min.js");
+  if (!ocrWorker) {
+    const base = new URL("vendor/tess/", location.href).href;
+    ocrWorker = await Tesseract.createWorker(["eng", "kan"], 1, {
+      workerPath: base + "worker.min.js", corePath: base, langPath: base + "lang", gzip: true, workerBlobURL: false,
+      logger: m => { if (ocrWorker && ocrWorker._prog) ocrWorker._prog(m); else if (onProg) onProg(m); }
+    });
   }
+  ocrWorker._prog = onProg;
+  return ocrWorker;
+}
+async function prepImage(src) {
+  // Load an image (file or canvas), scale so the long side is ~2000px, greyscale and boost contrast for OCR.
+  let bmp = src;
+  if (src instanceof Blob) bmp = await createImageBitmap(src);
+  const w = bmp.width, h = bmp.height, k = Math.min(2.5, 2000 / Math.max(w, h));
+  const c = document.createElement("canvas"); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), a = d.data;
+  for (let i = 0; i < a.length; i += 4) { let g = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]; g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140)); a[i] = a[i + 1] = a[i + 2] = g; }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+async function ocrCanvas(c, onProg) { const w = await getOcr(onProg); const r = await w.recognize(c); return r.data.text || ""; }
+async function fileToText(file, onStep) {
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  if (!isPdf) { onStep("Reading the photo (first time downloads the reader, about 8 MB)…"); return { text: await ocrCanvas(await prepImage(file), m => m.status === "recognizing text" && onStep(`Reading the photo… ${Math.round(m.progress * 100)}%`)), how: "photo" }; }
+  const lib = await getPdfjs();
+  const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  let text = ""; const n = Math.min(doc.numPages, 40);
+  for (let i = 1; i <= n; i++) { const pg = await doc.getPage(i); const c = await pg.getTextContent(); text += c.items.map(x => x.str).join(" ") + "\n"; }
+  if (text.replace(/\s/g, "").length > 80) return { text, how: "pdf text" };
+  // Scanned PDF: render pages and read them.
+  text = ""; const m = Math.min(doc.numPages, 15);
+  for (let i = 1; i <= m; i++) {
+    onStep(`Scanned PDF: reading page ${i} of ${m}${doc.numPages > m ? ` (first ${m} only)` : ""}…`);
+    const pg = await doc.getPage(i), vp = pg.getViewport({ scale: 2 });
+    const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+    await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+    text += await ocrCanvas(await prepImage(c)) + "\n";
+  }
+  return { text, how: "scanned pdf" };
+}
+async function processFiles(files, p, draw) {
+  const box = $("#scan"); files = [...files].slice(0, 30);
+  box.innerHTML = files.map((f, i) => `<div class="card" id="sc${i}"><b>${esc(f.name)}</b><div class="small muted st">Waiting…</div></div>`).join("") +
+    (files.length > 1 ? `<div class="btns" id="allBtns" hidden><button class="btn pri" id="addAll">Add all as documents</button><button class="btn" id="dropAll">Dismiss all</button></div>` : "");
+  const results = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i], el = $("#sc" + i), st = $(".st", el);
+    try {
+      const { text: raw, how } = await fileToText(f, m => st.textContent = m);
+      const text = normDigits(raw); window._pcLastText = text;
+      if (text.replace(/\s/g, "").length < 25) { st.innerHTML = "No readable text. Try a clearer, straight photo in good light, or type the details by hand."; continue; }
+      const type = guessType(text, f.name), found = extract(text, p, how !== "pdf text");
+      const r = Object.assign({ type, file: f.name }, found.pick); results[i] = r;
+      let deedHtml = "";
+      if (type === "deed") {
+        const A = analyzeDeed(text, p); r.review = A.checks.filter(c => c[0] !== "ok").map(c => c[0] + "|" + c[1]);
+        if (A.f.vendor) r.owner = A.f.vendor; if (A.f.date) r.date = A.f.date.split(/[\/.-]/).reverse().join("-"); if (A.f.area) r.extent = String(A.f.area); if (A.f.regNo) r.ref = A.f.regNo;
+        r.deed = A.f;
+        r.flags = [];
+        const ic = { ok: "✅", warn: "⚠️", bad: "⛔", info: "ℹ️" };
+        deedHtml = `<div class="review"><b>Sale deed review</b><ul class="chk">${A.checks.map(c => `<li><span class="ico">${ic[c[0]]}</span><div class="small">${esc(c[1])}</div></li>`).join("")}</ul>
+        ${A.f.vendor && A.f.purchaser ? `<button class="btn sm chainadd">+ Add to title chain: ${esc(A.f.vendor)} → ${esc(A.f.purchaser)}</button>` : ""}</div>`;
+      }
+      el.innerHTML = `<div class="row"><b class="grow">${esc(f.name)}</b><span class="pill p-info">${esc(docName(type))}?</span></div><div class="small muted">Read from ${how}</div>${deedHtml}${found.html}
+      <details class="small"><summary>Show the text it read</summary><pre class="rep" style="max-height:220px;overflow:auto">${esc(raw.slice(0, 6000))}</pre></details>
+      <div class="btns"><select class="tsel">${DOC_TYPES.map(t => `<option value="${t[0]}" ${type === t[0] ? "selected" : ""}>${t[1]}</option>`).join("")}</select><button class="btn pri sm use">Add as document</button><button class="btn sm drop">Dismiss</button></div>`;
+      $(".tsel", el).onchange = e => r.type = e.target.value;
+      const ca = $(".chainadd", el); if (ca) ca.onclick = () => { (p.chain = p.chain || []).push({ date: r.date || "", from: r.deed.vendor, to: r.deed.purchaser, how: "sale", ref: r.deed.regNo || "", mr: "" }); save(); ca.disabled = true; ca.textContent = "Added to title chain ✓"; };
+      el.querySelectorAll("[data-set]").forEach(c => c.onclick = () => { const [k, v] = c.dataset.set.split("|"); r[k] = v; el.querySelectorAll(`[data-set^="${k}|"]`).forEach(x => x.style.outline = ""); c.style.outline = "2px solid var(--acc)"; });
+      $(".use", el).onclick = () => { (p.docs = p.docs || []).unshift(Object.assign({}, r)); save(); el.remove(); results[i] = null; draw(); toast("Added. Check the values."); };
+      $(".drop", el).onclick = () => { el.remove(); results[i] = null; };
+    } catch (err) { st.textContent = "Couldn't read this file: " + (err && err.message || err) + ". It may be password protected."; }
+  }
+  const ab = $("#allBtns");
+  if (ab) { ab.hidden = false; $("#addAll").onclick = () => { results.filter(Boolean).forEach(r => (p.docs = p.docs || []).unshift(Object.assign({}, r))); save(); box.innerHTML = ""; draw(); toast("All added. Check the values."); }; $("#dropAll").onclick = () => box.innerHTML = ""; }
+  if (ocrWorker) { /* keep worker warm for next batch */ }
 }
 function guessType(t, name) {
   const s = (t + " " + name).toLowerCase();
-  if (/encumbrance|form\s*no\.?\s*1[56]\b|ecc number/.test(s)) return "ec";
-  if (/record of rights|pahani|rtc/.test(s)) return "rtc";
-  if (/e-?swathu|form\s*-?\s*(9|11a|11b)|e-?khata|e-?aasthi|khata/.test(s)) return "khata";
-  if (/conversion|non.?agricultural|95\s*\(/.test(s)) return "conv";
-  if (/layout|release of sites|urban development authority/.test(s)) return "layout";
-  if (/sale deed|absolute sale|vendor|purchaser/.test(s)) return "deed";
-  if (/tippan|akarband|atlas|sketch|form\s*10/.test(s)) return "sketch";
-  return "other";
+  const R = {
+    deed: [/absolute sale|deed of sale|sale deed|ಕ್ರಯ ?ಪತ್ರ/g, /\bvendor\b/g, /\bpurchaser\b/g, /witnesseth|schedule property/g],
+    ec: [/encumbrance certificate|ecc number|ಋಣಭಾರ ಪ್ರಮಾಣ/g, /form\s*no\.?\s*1[56]\b.*encumbrance/g],
+    rtc: [/records? of rights|pahani|\brtc\b|ಪಹಣಿ/g, /cultivat|crop details|ಬೆಳೆ/g],
+    khata: [/e-?swathu|form\s*-?\s*(9|11a|11b)\b|e-?khata|e-?aasthi|ನಮೂನೆ[ -]?(9|11)|ಇ-?ಸ್ವತ್ತು/g, /property tax|ತೆರಿಗೆ/g],
+    conv: [/conversion|non.?agricultural|ಭೂ ?ಪರಿವರ್ತನ/g],
+    layout: [/layout (plan |)approv|release of sites|site release|ವಿನ್ಯಾಸ ಅನುಮೋದನ/g],
+    sketch: [/tippan|akarband|atlas|form\s*10\b|ಟಿಪ್ಪಣಿ|ಆಕಾರಬಂದ್/g],
+    tax: [/tax receipt|challan|ರಸೀದಿ/g]
+  };
+  let best = "other", bs = 0;
+  for (const k in R) { const sc = R[k].reduce((a, re) => a + Math.min(5, (s.match(re) || []).length), 0) * (k === "deed" ? 1.2 : 1); if (sc > bs) { bs = sc; best = k; } }
+  return bs >= 1 ? best : "other";
+}
+const WORDN = s => parseFloat(String(s).replace(/[;,]/g, "").replace(/\/-?$/, ""));
+function analyzeDeed(t, p) {
+  const f = {}, C = [], add = (l, m) => C.push([l, m]);
+  const flat = t.replace(/\s+/g, " ");
+  const parts = flat.split(/IN FAVOU?R OF/i);
+  const nm = x => { const m = (x || "").match(/(?:SRI|SMT|SHRI|KUM)\.?\s*([A-Z][A-Za-z. ]{3,40}?)\s*,?\s*[SDW5]\s*\/\s*[O0o]\b/i); return m ? m[1].replace(/\s+/g, " ").trim() : ""; };
+  f.vendor = nm(parts[0]); f.purchaser = parts[1] ? nm(parts[1]) : "";
+  const pm = flat.match(/consideration (?:of|amount of)?\s*(?:rs\.?|₹)\s*([\d,;]{4,})/i) || flat.match(/(?:rs\.?|₹)\s*([\d,;]{5,})\s*\/?-?\s*\(\s*[A-Za-z ]+only\s*\)/i);
+  f.price = pm ? WORDN(pm[1]) : null;
+  const dm = flat.match(/\((\d{2}[\/.-]\d{2}[\/.-]\d{4})\)/); f.date = dm ? dm[1] : "";
+  const sm = flat.match(/site\s*no\.?\s*0*(\d+)/i); f.site = sm ? sm[1] : "";
+  const ew = flat.match(/east to west\s*:?\s*([\d.]+)\s*m/i), ns = flat.match(/north to south\s*:?\s*([\d.]+)\s*m/i), ar = [...flat.matchAll(/measuring\s*:?\s*([\d.]+)\s*sq\.?\s*m/gi)].pop();
+  f.ew = ew && +ew[1]; f.ns = ns && +ns[1]; f.area = ar && +ar[1];
+  const b = {}; ["East", "West", "North", "South"].forEach(d => { const m = flat.match(new RegExp(d + "\\s*by\\s*:?\\s*([^:]{2,40}?)(?=\\s*(?:East|West|North|South)\\s*by|\\s*page|\\s*IN WITNESS|$)", "i")); if (m) b[d] = m[1].replace(/[.,;]\s*$/, "").trim(); });
+  f.bounds = b;
+  const reg = flat.match(/\b[A-Z]{2,5}-\d{1,2}-\d{3,6}-\d{4}-\d{2}\b/g) || []; f.regNo = reg.length ? reg[reg.length - 1] : "";
+  // checks
+  f.vendor ? add("ok", `Seller (vendor): ${f.vendor}`) : add("warn", "Couldn't find the seller's name. Check page 1.");
+  if (f.purchaser) add("ok", `Buyer (purchaser): ${f.purchaser}`);
+  if (p.f.seller && f.vendor && nameMatch(p.f.seller, f.vendor) === false) add("bad", `Vendor "${f.vendor}" isn't the seller you entered ("${p.f.seller}").`);
+  if (f.price) { add("ok", `Price: ${lakh(f.price)}`); const pf = num(p.f.price); if (pf && Math.abs(pf - f.price) > 1) add("bad", `Deed price ${lakh(f.price)} differs from your price ${lakh(pf)}.`); }
+  else add("warn", "Couldn't find the sale price.");
+  const pays = [...flat.matchAll(/\b[a-e]\)\s*(?:rs\.?|₹)\s*([\d,;]{4,})/gi)].map(m => WORDN(m[1]));
+  if (pays.length && f.price) { const sum = pays.reduce((a, x) => a + x, 0); Math.abs(sum - f.price) < 2 ? add("ok", `Payments listed add up to the price (${pays.length} payment${pays.length > 1 ? "s" : ""}).`) : add("bad", `Payments listed add up to ${lakh(sum)}, not the price ${lakh(f.price)}.`); }
+  if (/\bcash\b/i.test(flat)) add("warn", "The deed mentions cash. Check how much was paid in cash.");
+  if (/rtgs|neft|imps|utr|cheque|upi/i.test(flat)) add("ok", "Payment by bank transfer or cheque is recorded.");
+  if (f.ew && f.ns && f.area) { const calc = f.ew * f.ns; Math.abs(calc - f.area) / f.area < 0.02 ? add("ok", `Measurements agree: ${f.ew} m × ${f.ns} m = ${f.area} sq m.`) : add("warn", `${f.ew} m × ${f.ns} m = ${calc.toFixed(2)} sq m, but the deed says ${f.area} sq m. Is the site irregular? Ask for all four sides.`); }
+  else add("warn", "Couldn't find all measurements (east-west, north-south, total area). A schedule should give all four sides.");
+  const nb = Object.keys(b).length; nb === 4 ? add("ok", `Boundaries given on all four sides: E ${b.East}, W ${b.West}, N ${b.North}, S ${b.South}.`) : add("warn", `Only ${nb} of 4 boundaries found. Check the schedule.`);
+  const places = uniq([...flat.matchAll(/(?:executed|written|signed) at\s+([A-Z][a-z]+)/g)].map(m => m[1]));
+  if (places.length > 1) add("warn", `The deed names more than one place of execution: ${places.join(" and ")}. Get it corrected.`);
+  /conver/i.test(flat) ? add("ok", "Refers to the land conversion.") : add("warn", "No reference to the land conversion order. Ask for it to be cited.");
+  /approv/i.test(flat) ? add("ok", "Refers to the layout approval.") : add("warn", "No reference to the layout approval.");
+  /release/i.test(flat) ? add("ok", "Refers to the site release.") : add("warn", "No reference to the site release order.");
+  /free from (all )?(kinds of )?encumbrance/i.test(flat) ? add("ok", "Seller says it's free from encumbrances.") : add("warn", "No 'free from encumbrances' statement.");
+  /indemni/i.test(flat) ? add("ok", "Seller gives an indemnity.") : add("warn", "No indemnity from the seller for title defects.");
+  const kStrong = /(shall|will|undertake|agrees?)[^.]{0,100}(sign|cooperat|assist|help)[^.]{0,100}(khata|katha)|(khata|katha)[^.]{0,100}(shall|will)[^.]{0,60}(sign|cooperat|assist)/i.test(flat);
+  const kWeak = /no objection[\s\S]{0,120}(khata|katha)|(khata|katha)[\s\S]{0,120}no objection/i.test(flat);
+  kStrong ? add("ok", "Seller must sign or cooperate for the khata transfer.") : kWeak ? add("warn", "Seller only says 'no objection' to the khata transfer. That doesn't oblige them to sign the papers. Add a clause that they will sign and cooperate within a fixed time.") : add("warn", "No clause making the seller help transfer the khata.");
+  /witness/i.test(flat) ? add("ok", "Has a witnesses section.") : add("warn", "No witnesses found.");
+  if (f.regNo) add("info", `Document number on the deed: ${f.regNo}. Check it in the EC.`);
+  if (p.f.survey) { const sys = [...flat.matchAll(/sy\.?\s*no\.?\s*([\d\/*]+)/gi)].map(m => m[1]); if (sys.length && !sys.some(x => syMatch(x, p.f.survey))) add("bad", `Survey numbers in the deed (${uniq(sys).join(", ")}) don't include ${p.f.survey}.`); }
+  if (p.f.site && f.site && +p.f.site !== +f.site) add("bad", `Deed is for site ${f.site}, not site ${p.f.site}.`);
+  return { f, checks: C };
 }
 function uniq(a) { return [...new Set(a.map(x => x.trim()))].filter(Boolean); }
-function extract(t, p) {
-  const sy = uniq([...t.matchAll(/(?:sy\.?\s*no\.?|survey\s*(?:no\.?|number)|s\.\s*no\.?)\s*[:\-]?\s*(\d+\s*(?:\/\s*[0-9A-Za-z*]+){0,3})/gi)].map(m => m[1].replace(/\s/g, ""))).slice(0, 8);
+function extract(t, p, ocr) {
+  const sy = uniq([...t.matchAll(/(?:sy\.?\s*no\.?|survey\s*(?:no\.?|number)|s\.\s*no\.?|ಸರ್ವೆ\s*ನಂ\.?|ಸರ್ವೇ\s*ನಂ\.?|ಸ\.\s*ನಂ\.?|ಸರ್ವೆ\s*ನಂಬರ್)\s*[:\-]?\s*(\d+\s*(?:\/+\s*[0-9A-Za-z*]+){0,3})/gi)].map(m => m[1].replace(/\s/g, "").replace(/\/\//g, "/*/"))).slice(0, 8);
   const pid = uniq(t.match(/\b\d{15,21}\b/g) || []).slice(0, 5);
   const area = uniq([...t.matchAll(/(\d[\d,]*\.?\d*)\s*(?:sq\.?\s*m(?:trs?|eters?|etres?)?\b|square\s*met)/gi)].map(m => m[1].replace(/,/g, ""))).slice(0, 6);
   const docno = uniq(t.match(/\b[A-Z]{2,5}-\d{1,2}-\d{3,6}-\d{4}-\d{2}\b/g) || []).slice(0, 10);
   const dates = uniq(t.match(/\b\d{2}[-\/.]\d{2}[-\/.]\d{4}\b/g) || []);
   const amts = uniq([...t.matchAll(/(?:rs\.?|₹|inr)\s*([\d,]{4,}(?:\.\d+)?)/gi)].map(m => m[1])).slice(0, 8);
+  const STOP = /^(RECORD|RECORDS|RIGHTS|TENANCY|CROPS|FORM|DISTRICT|TALUK|HOBLI|VILLAGE|SURVEY|NUMBER|GOVERNMENT|KARNATAKA|OF|AND|THE|LAND|DETAILS|DATE|TOTAL|EXTENT|OWNER|NAME|FATHER|LATE|SRI|SMT|SHRI|MR|MRS|PLOT|SITE|NO|ENCUMBRANCE|CERTIFICATE|SALE|DEED|AREA|ROAD|WEST|EAST|NORTH|SOUTH|SUB|REGISTRAR|OFFICE|PROPERTY|DEPARTMENT|REVENUE|STAMPS|REGISTRATION|DOCUMENT|PAGE|SPECIMEN|COPY|NOT|FOR|LEGAL|USE|KALABURAGI|GULBARGA|BENGALURU|BANGALORE|URBAN|RURAL|LAYOUT|APPROVAL|AUTHORITY|DEVELOPMENT|PANCHAYAT|GRAM)$/;
+  const people = uniq([...t.matchAll(/\b([A-Z][A-Z.]{2,}(?:\s+[A-Z][A-Z.]{1,}){1,3})\b/g)].map(m => m[1].split(/\s+/).filter(w => !STOP.test(w.replace(/\./g, ""))).join(" ")).filter(n => n.split(" ").length >= 2)).slice(0, 6);
+  const toks = t.split(/\s+/).filter(Boolean), good = toks.filter(w => /^[A-Za-z]{3,}[.,:]?$|^[\u0C80-\u0CFF]{3,}[.,:]?$|^\d[\d\/.,:-]*$/.test(w)).length;
+  const unclear = !!ocr && toks.length > 20 && good / toks.length < 0.45;
   const flags = [];
   const low = t.toLowerCase();
-  [["mortgage", "mentions a mortgage"], ["attachment", "mentions an attachment"], ["court", "mentions a court"], ["injunction", "mentions an injunction"], ["lis pendens", "mentions lis pendens"], ["agreement of sale", "mentions an agreement of sale"], ["power of attorney", "mentions a power of attorney"], ["loan", "mentions a loan"]].forEach(([k, m]) => { if (low.includes(k)) flags.push(m); });
+  [["ಅಡಮಾನ", "mentions a mortgage (ಅಡಮಾನ)"], ["ಸಾಲ", "mentions a loan (ಸಾಲ)"], ["ನ್ಯಾಯಾಲಯ", "mentions a court (ನ್ಯಾಯಾಲಯ)"], ["ತಕರಾರು", "mentions an objection (ತಕರಾರು)"], ["mortgage", "mentions a mortgage"], ["attachment", "mentions an attachment"], ["court", "mentions a court"], ["injunction", "mentions an injunction"], ["lis pendens", "mentions lis pendens"], ["agreement of sale", "mentions an agreement of sale"], ["power of attorney", "mentions a power of attorney"], ["loan", "mentions a loan"]].forEach(([k, m]) => { if (low.includes(k)) flags.push(m); });
   let sellerSeen = null;
   if (p.f.seller) { const toks = nameTokens(p.f.seller); sellerSeen = toks.length && toks.every(x => low.includes(x)); }
-  const pick = { survey: sy[0] || "", pid: pid[0] || "", extent: area[0] || "", ref: docno[0] || "", flags };
+  const pick = { owner: unclear ? "" : (people[0] || ""), survey: sy[0] || "", pid: pid[0] || "", extent: area[0] || "", ref: docno[0] || "", flags };
   const chips = (k, arr, lbl) => arr.length ? `<div class="small"><b>${lbl}</b><div class="chips">${arr.map((v, i) => `<button class="chip" data-set="${k}|${esc(v)}" ${i === 0 ? 'style="outline:2px solid var(--acc)"' : ""}>${esc(v)}</button>`).join("")}</div></div>` : "";
-  const html = chips("survey", sy, "Survey numbers") + chips("pid", pid, "Property IDs") + chips("extent", area, "Areas (sq m)") + chips("ref", docno, "Document numbers") +
+  const html = (unclear ? `<div class="small" style="color:var(--bad)">⚠️ The text looks unclear. Retake the photo straight on, in good light, with the page filling the frame. Photos of a screen read badly: download the PDF instead.</div>` : "") + chips("owner", people, "Names (tap the owner)") + chips("survey", sy, "Survey numbers") + chips("pid", pid, "Property IDs") + chips("extent", area, "Areas (sq m)") + chips("ref", docno, "Document numbers") +
     (dates.length ? `<div class="small"><b>Dates</b> ${dates.slice(0, 12).map(esc).join(", ")}${dates.length > 12 ? " …" : ""}</div>` : "") +
     (amts.length ? `<div class="small"><b>Amounts</b> ${amts.map(a => "₹" + esc(a)).join(", ")}</div>` : "") +
     (sellerSeen === true ? `<div class="small">✅ Seller's name appears in the text</div>` : sellerSeen === false ? `<div class="small">⚠️ Seller's name not found in the text (may be in Kannada)</div>` : "") +
@@ -570,7 +735,7 @@ function vAbout() {
   <p><b>It is not legal advice</b> and can't see government records itself. Rules, fees and websites change. Steps marked "confirm" are reported rules or common practice. Always get a written title opinion from a licensed local advocate.</p>
   <p><b>Privacy:</b> everything stays in this browser on this device. Nothing is uploaded. Clearing browser data deletes it, so back up from the ⋯ menu.</p>
   <h2>Sources</h2><div class="card"><ul class="chk">${SOURCES.map(([l, u]) => `<li><span class="ico">📰</span><a href="${u}" target="_blank" rel="noopener">${esc(l)} ↗</a></li>`).join("")}</ul></div>
-  <p class="small muted">PDF reading uses PDF.js (Apache 2.0, Mozilla). Version 1.0, December 2026.</p>`;
+  <p class="small muted">PDF reading uses PDF.js (Apache 2.0, Mozilla). Photo and scan reading uses Tesseract.js (Apache 2.0) with English and Kannada data. Version 1.1, December 2026.</p>`;
 }
 
 // ---------- install ----------
@@ -584,6 +749,7 @@ function installCard() {
 }
 document.addEventListener("click", e => { if (e.target.id === "installBtn" && deferredInstall) { deferredInstall.prompt(); deferredInstall.userChoice.finally(() => { deferredInstall = null; render(); }); } });
 
+window._pc = { analyzeDeed, guessType, extract, normDigits };
 // ---------- start ----------
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
 if (!location.hash) location.hash = S.cur && plot() ? "plot" : "home"; else render();
