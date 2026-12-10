@@ -128,6 +128,8 @@ function autoChecks(p) {
   (p.pays || []).forEach(x => { if (x.mode === "cash" && num(x.amt) >= 2e5) add("bad", "Cash payment of ₹2 lakh or more", `${inr(num(x.amt))} on ${fmtD(x.date)}. Income-tax rules bar receiving this much in cash in one deal.`, "money"); });
   const paid = (p.pays || []).reduce((a, x) => a + (num(x.amt) || 0), 0);
   if (price && paid > price * 0.2 && !p.st["money.agreement"]) add("warn", "Over 20% paid without a ticked sale agreement", `Paid ${lakh(paid)} so far. Make sure a written agreement with a refund clause is in place.`, "money");
+  // title chain
+  chainChecks(p).forEach(c => out.push(c));
   // checklist issues
   STAGES.forEach(st => stageItems(st, p).forEach(it => { if (p.st[st.id + "." + it.id] === "bad") add("bad", it.t, (p.notes[st.id + "." + it.id] || "Marked as a problem in the checklist."), st.id); }));
   // scan findings
@@ -143,8 +145,71 @@ function verdict(p) {
   return { cls: "v-ok", t: "No problems found so far", d: "Still get a written title opinion from a local advocate." };
 }
 
+// ---------- title chain ----------
+function names(s) { return String(s || "").split(/,|&|\band\b|;/i).map(x => x.trim()).filter(Boolean); }
+function anyMatch(a, b) { return names(a).some(x => names(b).some(y => nameMatch(x, y))); }
+function chainChecks(p) {
+  const out = [], ch = (p.chain || []).filter(c => c.from || c.to).slice().sort((a, b) => (a.date || "9").localeCompare(b.date || "9"));
+  if (!ch.length) { out.push({ lvl: "warn", title: "Title chain not built yet", detail: "Add each change of owner in the Title chain tab. The app checks for gaps.", stage: "title" }); return out; }
+  for (let i = 1; i < ch.length; i++) if (ch[i].from && ch[i - 1].to && !anyMatch(ch[i].from, ch[i - 1].to))
+    out.push({ lvl: "bad", title: "Gap in the title chain", detail: `${fmtD(ch[i - 1].date)}: went to "${ch[i - 1].to}". Next, ${fmtD(ch[i].date)}: "${ch[i].from}" transferred it. How did ${ch[i].from} get it?`, stage: "title" });
+  ch.forEach(c => {
+    if (["sale", "gift", "release", "partition"].includes(c.how) && !c.ref) out.push({ lvl: "warn", title: `No document number for the ${c.how} of ${fmtD(c.date)}`, detail: "Every sale, gift, release or partition should be a registered document. Note its number and check it in the EC.", stage: "title" });
+    if (c.how === "inheritance") out.push({ lvl: "info", title: `Inheritance on ${fmtD(c.date)}`, detail: "Match the legal-heir certificate and family tree. All heirs must sign the next sale or give a registered release.", stage: "title" });
+    if (!c.mr) out.push({ lvl: "warn", title: `No mutation noted for ${fmtD(c.date)}`, detail: "Each change should show as a mutation (MR) in the RTC or khata.", stage: "land" });
+  });
+  const last = ch[ch.length - 1];
+  if (p.f.seller && last.to && !anyMatch(last.to, p.f.seller)) out.push({ lvl: "bad", title: "Chain doesn't end with the seller", detail: `The last owner in the chain is "${last.to}", but the seller is "${p.f.seller}".`, stage: "title" });
+  else if (p.f.seller && last.to) out.push({ lvl: "ok", title: "Chain ends with the seller", detail: `${ch.length} step${ch.length > 1 ? "s" : ""} recorded.`, stage: "title" });
+  const first = pd(ch[0].date); if (first && (new Date() - first) / 3.156e10 < 13) out.push({ lvl: "info", title: "Chain goes back less than 13 years", detail: "Advocates usually look back about 30 years. Add earlier owners if you can.", stage: "title" });
+  return out;
+}
+const HOW = [["sale", "Sale deed"], ["inheritance", "Inheritance"], ["partition", "Partition deed"], ["gift", "Gift deed"], ["release", "Release deed"], ["will", "Will"], ["court", "Court decree"], ["grant", "Government grant"]];
+function vChain() {
+  const p = plot(); p.chain = p.chain || [];
+  const draw = () => {
+    const sorted = p.chain.map((c, i) => [c, i]).sort((a, b) => (a[0].date || "9").localeCompare(b[0].date || "9"));
+    const issues = chainChecks(p).filter(c => c.lvl !== "ok");
+    $("#chainList").innerHTML = (sorted.length ? `<div class="tl">${sorted.map(([c, i]) => `<div class="tli" data-i="${i}">
+      <div class="dot"></div><div class="card">
+      <div class="fgrid"><label class="f"><span>Date</span><input type="date" data-ck="date" value="${esc(c.date || "")}"></label>
+      <label class="f"><span>How</span><select data-ck="how">${HOW.map(h => `<option value="${h[0]}" ${c.how === h[0] ? "selected" : ""}>${h[1]}</option>`).join("")}</select></label></div>
+      <div class="fgrid"><label class="f"><span>From</span><input data-ck="from" value="${esc(c.from || "")}" placeholder="Earlier owner(s)"></label>
+      <label class="f"><span>To</span><input data-ck="to" value="${esc(c.to || "")}" placeholder="New owner(s), comma separated"></label></div>
+      <div class="fgrid"><label class="f"><span>Registered doc no.</span><input data-ck="ref" value="${esc(c.ref || "")}"></label>
+      <label class="f"><span>Mutation (MR) no.</span><input data-ck="mr" value="${esc(c.mr || "")}"></label></div>
+      <button class="btn sm danger" data-rm>Remove</button></div></div>`).join("")}</div>` : `<div class="card empty muted">No owners yet. Start with the oldest owner you know.</div>`) +
+      (issues.length ? `<h2>What the chain shows</h2><div class="card"><ul class="chk">${issues.map(c => `<li><span class="ico">${c.lvl === "bad" ? "⛔" : c.lvl === "warn" ? "⚠️" : "ℹ️"}</span><div><b>${esc(c.title)}</b><div class="small muted">${esc(c.detail)}</div></div></li>`).join("")}</ul></div>` : "");
+    $("#chainList").querySelectorAll("[data-ck]").forEach(el => el.onchange = () => { p.chain[+el.closest("[data-i]").dataset.i][el.dataset.ck] = el.value.trim(); save(); draw(); });
+    $("#chainList").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { p.chain.splice(+b.closest("[data-i]").dataset.i, 1); save(); draw(); });
+  };
+  app.innerHTML = `<h1>Title chain</h1><p class="muted small">Every change of owner, oldest first: sale, inheritance, partition, gift. The app checks that each new seller is the previous buyer, that the chain ends with your seller, and that every step has a registered document and a mutation.</p>
+  <div class="btns"><button class="btn pri" id="addLink">+ Add a change of owner</button></div><div id="chainList"></div>`;
+  $("#addLink").onclick = () => { const last = p.chain.slice().sort((a, b) => (a.date || "9").localeCompare(b.date || "9")).pop(); p.chain.push({ how: "sale", from: last ? last.to : "" }); save(); draw(); };
+  draw();
+}
+
+// ---------- score and voice ----------
+function riskScore(p, ch, pr) {
+  const bad = ch.filter(c => c.lvl === "bad").length, warn = ch.filter(c => c.lvl === "warn").length;
+  return Math.max(0, Math.min(100, Math.round(pr.pct * 0.5 + 50 - bad * 15 - warn * 3)));
+}
+function ring(sc) {
+  const col = sc >= 75 ? "var(--ok)" : sc >= 45 ? "var(--warn)" : "var(--bad)", c = 2 * Math.PI * 26;
+  return `<div class="ring" title="Readiness score"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" fill="none" stroke="var(--line)" stroke-width="7"/><circle cx="32" cy="32" r="26" fill="none" stroke="${col}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(sc / 100 * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 32 32)"/></svg><span>${sc}</span><small>ready</small></div>`;
+}
+function speakSummary(p, v, ch) {
+  if (!("speechSynthesis" in window)) return toast("Read aloud isn't available in this browser");
+  speechSynthesis.cancel();
+  const top = ch.filter(c => c.lvl === "bad" || c.lvl === "warn").slice(0, 4);
+  const t = `${p.name}. ${v.t}. ${v.d} ` + (top.length ? "Main points. " + top.map(c => c.title + ".").join(" ") : "No open problems found.");
+  const u = new SpeechSynthesisUtterance(t.replace(/₹/g, "rupees ")); u.lang = "en-IN"; u.rate = 0.95;
+  const vo = speechSynthesis.getVoices().find(x => x.lang === "en-IN"); if (vo) u.voice = vo;
+  speechSynthesis.speak(u);
+}
+
 // ---------- routing ----------
-const TABS = [["plot", "Summary"], ["details", "Details"], ["docs", "Documents"], ["steps", "Steps"], ["sites", "Websites"], ["cost", "Costs"], ["report", "Report"]];
+const TABS = [["plot", "Summary"], ["details", "Details"], ["docs", "Documents"], ["chain", "Title chain"], ["steps", "Steps"], ["sites", "Websites"], ["cost", "Costs"], ["report", "Report"]];
 function go(h) { location.hash = h; }
 window.addEventListener("hashchange", render);
 function render() {
@@ -157,7 +222,7 @@ function render() {
   $("#title").textContent = inPlot ? (p.name || "Plot") : "Plot Check";
   $("#subtitle").textContent = inPlot ? [AREAS.find(x => x.id === p.area)?.name, KINDS.find(x => x.id === p.kind)?.name].filter(Boolean).join(" · ") : "Karnataka plot verification";
   if (inPlot) $("#tabs").innerHTML = TABS.map(t => `<a href="#${t[0]}" class="${(r === t[0] || (r === "stage" && t[0] === "steps")) ? "on" : ""}">${t[1]}</a>`).join("");
-  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout }[r] || vHome;
+  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, chain: vChain, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout }[r] || vHome;
   if (inPlot || ["home", "new", "portals", "flags", "about"].includes(r)) V(a); else vHome();
   window.scrollTo(0, 0);
   const on = $("#tabs a.on"); if (on) on.scrollIntoView({ inline: "center", block: "nearest" });
@@ -199,12 +264,21 @@ function vHome() {
   app.innerHTML = `
   <h1>Check a plot before you buy</h1>
   <p class="muted">Enter what you know and what the documents say. The app checks them against each other, tells you what's missing, and gives you the official website for every step, with what to type in.</p>
-  <div class="btns"><a class="btn pri" href="#new">+ New plot</a><a class="btn" href="#portals">Official websites</a><a class="btn" href="#flags">Red flags</a></div>
+  <div class="btns"><a class="btn pri" href="#new">+ New plot</a>${S.plots.length ? "" : '<button class="btn" id="demo">Try a sample plot</button>'}<a class="btn" href="#portals">Official websites</a><a class="btn" href="#flags">Red flags</a></div>
   ${list || `<div class="card empty"><p><b>No plots yet.</b></p><p class="muted">Start with the plot you are thinking of buying.</p></div>`}
   ${installCard()}
   <div class="card"><h3>⚖️ Let Claude do the lookups</h3><p class="small muted">In Claude, say "run a property check" with the village, survey number and your documents folder. Claude opens these official sites in your browser (you do the logins and captchas), reads the results and your documents, and gives you a lawyer-style report plus a file you restore here (⋯ › Restore a backup). Still get a licensed advocate's sign-off before you pay.</p></div>
   <p class="small muted">Everything stays on this phone or computer. Use "Back up my data" in the ⋯ menu to keep a copy. This app is a checklist, not legal advice.</p>`;
   app.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { S.cur = a.dataset.open; save(); });
+  const d = $("#demo"); if (d) d.onclick = () => { const p = demoPlot(); S.plots.unshift(p); S.cur = p.id; save(); go("plot"); };
+}
+function demoPlot() {
+  // Fictional example. Names and numbers are made up to show how the checks work.
+  return { id: uid(), name: "Sample: Site 7, Green Meadows (fictional)", area: "gp", kind: "layout", demo: true, created: Date.now(),
+    f: { district: "Kalaburagi", taluk: "Kalaburagi", hobli: "Sample hobli", village: "Sample village", survey: "88/2", site: "7", pid: "100000000000000007", layoutName: "Green Meadows", extent: "120", sides: "10 x 12", road: "9", seller: "Ravi Kumar Patil", sellerFather: "Shankar Patil", developer: "", price: "780000", gv: "7000", dealDate: "", convNo: "CNV/12/2023-24", convDate: "2024-03-10", layoutNo: "LA/45/2024-25", layoutDate: "2024-01-15", releaseNo: "", releaseDate: "", reraNo: "", layoutArea: "8094", totalPlots: "40", khataType: "form11a", ecFrom: "2012-04-01", ecTo: "2026-06-30" },
+    docs: [{ type: "rtc", owner: "Ravi Kumar Patil", survey: "88/2", extent: "", pid: "", date: "2026-05-01", ref: "" }, { type: "khata", owner: "Ravi K Patil", survey: "88/2", extent: "120", pid: "100000000000000007", date: "2026-05-10", ref: "" }, { type: "deed", owner: "Ravi Kumar Patil", survey: "88/*/2", extent: "", pid: "", date: "2023-02-20", ref: "XYZ-1-01111-2022-23" }],
+    chain: [{ date: "1995-06-01", from: "Basappa", to: "Mallappa, Shivappa", how: "inheritance", ref: "", mr: "MR 3/1995-96" }, { date: "2023-02-20", from: "Mallappa, Shivappa", to: "Ravi Kumar Patil", how: "sale", ref: "XYZ-1-01111-2022-23", mr: "MR 40/2022-23" }],
+    pays: [{ date: "2026-11-01", amt: "50000", mode: "upi", ref: "" }], st: { "seller.id": "ok", "land.rtc": "ok" }, notes: {} };
 }
 function vNew() {
   app.innerHTML = `<h1>New plot</h1>
@@ -213,7 +287,7 @@ function vNew() {
   <p><b>What are you buying?</b></p><div class="choice">${KINDS.map((a, i) => `<label><input type="radio" name="kind" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
   <div class="btns"><button class="btn pri" id="create">Create</button></div>`;
   $("#create").onclick = () => {
-    const p = { id: uid(), name: $("#nName").value.trim() || "My plot", area: $("input[name=area]:checked").value, kind: $("input[name=kind]:checked").value, f: {}, docs: [], pays: [], st: {}, notes: {}, created: Date.now() };
+    const p = { id: uid(), name: $("#nName").value.trim() || "My plot", area: $("input[name=area]:checked").value, kind: $("input[name=kind]:checked").value, f: {}, docs: [], chain: [], pays: [], st: {}, notes: {}, created: Date.now() };
     S.plots.unshift(p); S.cur = p.id; save(); go("details");
   };
 }
@@ -223,14 +297,17 @@ function vPlot() {
   ch.sort((a, b) => order[a.lvl] - order[b.lvl]);
   const ico = { bad: "⛔", warn: "⚠️", info: "ℹ️", ok: "✅" };
   const next = []; STAGES.some(st => stageItems(st, p).some(it => { if (!p.st[st.id + "." + it.id]) { next.push([st, it]); } return next.length >= 3; }));
+  const sc = riskScore(p, ch, pr);
   app.innerHTML = `
-  <div class="verdict ${v.cls}"><b>${esc(v.t)}</b>${esc(v.d)}</div>
+  <div class="verdict ${v.cls}"><div class="row"><div class="grow"><b>${esc(v.t)}</b>${esc(v.d)}</div>${ring(sc)}</div></div>
+  <div class="btns" style="margin-top:-4px"><button class="btn sm" id="speak">🔊 Read aloud</button><a class="btn sm" href="#docs/ask">📋 Ask the seller for documents</a></div>
   <div class="card"><div class="row"><div class="grow"><b>Steps checked</b><div class="prog"><i style="width:${pr.pct}%"></i></div><span class="small muted">${pr.done} of ${pr.tot} done${pr.bad ? `, ${pr.bad} problem${pr.bad > 1 ? "s" : ""}` : ""}</span></div><a class="btn sm" href="#steps">Open steps</a></div></div>
   ${next.length ? `<h2>Do next</h2><div class="card"><ul class="chk">${next.map(([st, it]) => `<li><span class="ico">${st.icon}</span><div class="grow"><a href="#stage/${st.id}">${esc(it.t)}</a>${it.link ? `<div class="small">${linkHtml(it.link)}</div>` : ""}</div></li>`).join("")}</ul></div>` : ""}
   <h2>Automatic checks</h2>
   <p class="small muted">Worked out from your details, documents and payments. Add more in Details and Documents to get more checks.</p>
   <div class="card"><ul class="chk">${ch.map(c => `<li><span class="ico">${ico[c.lvl]}</span><div class="grow"><b>${esc(c.title)}</b><div class="small muted">${esc(c.detail)}</div></div></li>`).join("") || "<li>Nothing to check yet. Fill in Details.</li>"}</ul></div>
   <div class="btns"><a class="btn" href="#details">Edit details</a><a class="btn" href="#docs">Add a document</a><a class="btn" href="#report">Report</a><button class="btn danger" id="del">Delete plot</button></div>`;
+  $("#speak").onclick = () => speakSummary(p, v, ch);
   $("#del").onclick = () => { if (confirmBox(`Delete "${p.name}" from this device? This can't be undone unless you have a backup.`)) { S.plots = S.plots.filter(x => x !== p); S.cur = null; save(); go("home"); } };
 }
 
@@ -272,9 +349,31 @@ function vDetails() {
 }
 
 // ---------- documents ----------
-function vDocs() {
+function askList(p) {
+  const L = ["Your PAN and Aadhaar (originals to see, copies to keep)", "Title deed by which you got this property, and all earlier deeds (about 30 years)", "Family tree and legal-heir certificate, if any owner inherited it"];
+  L.push("Latest RTC and mutation (MR) extracts for the survey number", "Survey sketch, Akarband, Form 10, podi tippani and hissa atlas");
+  if (p.kind !== "agri") L.push("DC conversion order and boundary chart", "Layout approval, final approval and site release order", "Relinquishment deeds for roads, park and civic amenity");
+  if (p.area === "gp") L.push("e-Swathu Form 9 or 11A for the site");
+  if (p.area === "blr") L.push("Final e-Khata (A-Khata) and ePID");
+  if (p.area === "klb") L.push("Khata extract from the Mahanagara Palike");
+  L.push("Property tax receipts up to this year", "Encumbrance certificate (longest period available)", "Bank loan closure letter, if there was ever a loan");
+  if (p.kind === "layout") L.push("RERA registration certificate, or the reason it isn't needed", "Company or firm authority for the person signing");
+  L.push("Draft sale deed for my advocate to review");
+  return L;
+}
+function vAsk() {
+  const p = plot(), L = askList(p);
+  const txt = "Hello. Before we go ahead with the plot" + (p.f.site ? ` (site ${p.f.site})` : "") + ", please share copies of these documents for my advocate to check:\n" + L.map((x, i) => `${i + 1}. ${x}`).join("\n") + "\nThank you.";
+  app.innerHTML = `<h1>Ask the seller</h1><p class="muted small">Send this list before you pay any advance. Tick each one as it arrives.</p>
+  <div class="btns"><a class="btn pri" href="https://wa.me/?text=${encodeURIComponent(txt)}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn" id="copyAsk">Copy</button><a class="btn" href="#docs">Back to documents</a></div>
+  <div class="card"><ul class="chk">${L.map((x, i) => `<li><input type="checkbox" id="a${i}" ${p.asked && p.asked[i] ? "checked" : ""}><label for="a${i}" class="grow">${esc(x)}</label></li>`).join("")}</ul></div>`;
+  $("#copyAsk").onclick = () => navigator.clipboard?.writeText(txt).then(() => toast("Copied"), () => toast("Copy not allowed here"));
+  app.querySelectorAll("input[type=checkbox]").forEach(c => c.onchange = () => { p.asked = p.asked || {}; p.asked[c.id.slice(1)] = c.checked; save(); });
+}
+function vDocs(sub) {
+  if (sub === "ask") return vAsk();
   const p = plot();
-  app.innerHTML = `<h1>Documents</h1>
+  app.innerHTML = `<h1>Documents</h1><div class="btns"><a class="btn sm" href="#docs/ask">📋 What to ask the seller for</a></div>
   <p class="muted small">For each document, note what it says: owner, survey number, area, property ID. The app compares them with your details and with each other. For a PDF with text (most downloads from Kaveri, Bhoomi and e-Swathu), tap "Read a PDF" and it fills what it can find. Files are read on this device only and are not uploaded or stored.</p>
   <div class="btns"><button class="btn pri" id="addDoc">+ Add document</button><label class="btn">📄 Read a PDF<input type="file" id="pdfIn" accept="application/pdf" hidden></label></div>
   <div id="scan"></div><div id="docList"></div>`;
@@ -442,6 +541,7 @@ function reportText(p) {
   L.push("", "STEPS");
   STAGES.forEach(st => { const its = stageItems(st, p); if (!its.length) return; L.push(`${st.title}`);
     its.forEach(it => { const k = st.id + "." + it.id, s = p.st[k]; L.push(`  ${s === "ok" ? "[OK]" : s === "bad" ? "[PROBLEM]" : s === "na" ? "[N/A]" : "[ ]"} ${it.t}${p.notes[k] ? " — " + p.notes[k] : ""}`); }); });
+  if ((p.chain || []).length) { L.push("", "TITLE CHAIN"); p.chain.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "")).forEach(c => L.push(`- ${c.date || "?"}: ${c.from || "?"} to ${c.to || "?"} by ${c.how || "?"}${c.ref ? ", doc " + c.ref : ""}${c.mr ? ", " + c.mr : ""}`)); }
   if ((p.docs || []).length) { L.push("", "DOCUMENTS"); p.docs.forEach(d => L.push(`- ${docName(d.type)}${d.ref ? " " + d.ref : ""}${d.date ? ", " + d.date : ""}${d.owner ? ", owner " + d.owner : ""}${d.survey ? ", Sy " + d.survey : ""}${d.extent ? ", " + d.extent + " sq m" : ""}`)); }
   L.push("", "This is a checklist, not a legal title opinion. Get a written opinion from a licensed advocate.");
   return L.join("\n");
@@ -485,6 +585,6 @@ function installCard() {
 document.addEventListener("click", e => { if (e.target.id === "installBtn" && deferredInstall) { deferredInstall.prompt(); deferredInstall.userChoice.finally(() => { deferredInstall = null; render(); }); } });
 
 // ---------- start ----------
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
 if (!location.hash) location.hash = S.cur && plot() ? "plot" : "home"; else render();
 })();
