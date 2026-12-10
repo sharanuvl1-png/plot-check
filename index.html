@@ -23,6 +23,8 @@
 <div id="sheet" class="sheet" hidden></div>
 <div id="menu" class="menu" hidden>
   <button data-go="home">All plots</button>
+  <button data-go="compare">Compare plots</button>
+  <button data-go="words">Ask about terms (glossary)</button>
   <button data-go="portals">Official websites</button>
   <button data-go="flags">Red flags</button>
   <button data-act="export">Back up my data</button>
@@ -31,6 +33,7 @@
   <button data-go="about">About and sources</button>
 </div>
 <input type="file" id="importFile" accept="application/json" hidden>
+<a id="askFab" class="fab" href="#words" aria-label="Ask about property terms">❓ Ask</a>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="data.js"></script>
 <script src="app.js"></script>
