@@ -164,3 +164,6 @@ details.card summary::-webkit-details-marker{display:none}
 details.card[open] summary{margin-bottom:8px}
 .doc summary{list-style:none;cursor:pointer}.doc summary::-webkit-details-marker{display:none}.doc[open] summary{margin-bottom:10px}
 .docic{width:42px;height:42px;border-radius:12px;background:var(--acc2);display:grid;place-items:center;font-size:21px;flex:none}
+
+[hidden]{display:none!important}
+.drop.mini{padding:10px;border-style:dashed}.drop.mini .btns{margin:0}

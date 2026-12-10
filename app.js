@@ -197,7 +197,7 @@ function riskScore(p, ch, pr) {
 }
 function ring(sc) {
   const col = sc >= 75 ? "var(--ok)" : sc >= 45 ? "var(--warn)" : "var(--bad)", c = 2 * Math.PI * 26;
-  return `<div class="ring" title="Readiness score"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" fill="none" stroke="var(--line)" stroke-width="7"/><circle cx="32" cy="32" r="26" fill="none" stroke="${col}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(sc / 100 * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 32 32)"/></svg><span>${sc}</span><small>ready</small></div>`;
+  return `<div class="ring" title="Readiness score"><svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="26" fill="none" stroke="var(--line)" stroke-width="7"/><circle cx="32" cy="32" r="26" fill="none" stroke="${col}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(sc / 100 * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 32 32)"/></svg><span>${sc}%</span><small>ready</small></div>`;
 }
 function speakSummary(p, v, ch) {
   if (!("speechSynthesis" in window)) return toast("Read aloud isn't available in this browser");
@@ -262,7 +262,10 @@ async function addFiles(files, p, after) {
   busy = false;
   setTimeout(() => { queue = queue.filter(x => x.state === "err"); if (after && location.hash === h0) after(); }, 900);
 }
-function uploader(p) {
+function uploader(p, mini) {
+  if (mini) return `<div class="drop mini" id="drop"><div class="btns center-btns">
+      <label class="btn pri">＋ Add more files<input type="file" id="fileIn" accept="image/*,application/pdf" multiple hidden></label>
+      <label class="btn">📷 Photo<input type="file" id="camIn" accept="image/*" capture="environment" hidden></label></div></div><div id="queue"></div>`;
   return `<div class="drop" id="drop">
     <div class="dropic">📄</div>
     <b>Add the property documents</b>
@@ -342,7 +345,7 @@ function vPlot() {
     <a href="#plot" data-jump="missing" class="tile"><b>${miss.length}</b><span>Missing docs</span></a>
     <a href="#docs" class="tile"><b>${docs.length}</b><span>Documents</span></a>
   </div>
-  ${uploader(p)}
+  ${uploader(p, true)}
   ${claudeBlock(p)}
   <h2>🏠 The property</h2>
   <div class="card">${kvRows || '<p class="muted small">Nothing found yet. Add the RTC, khata or sale deed.</p>'}${deedRows}<div class="btns" style="margin-bottom:0"><a class="btn sm" href="#details">✏️ Correct or add details</a></div></div>
