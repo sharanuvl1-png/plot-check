@@ -135,3 +135,4 @@ details summary{cursor:pointer;color:var(--acc);margin:6px 0}
 .tli{position:relative}
 .tli .dot{position:absolute;left:-20px;top:20px;width:12px;height:12px;border-radius:50%;background:var(--acc);border:2px solid var(--bg)}
 @media print{.bar,.tabs,.btns,.menu,.bnav{display:none!important}body{background:#fff}}
+.card.claude{border-left:5px solid var(--acc)}

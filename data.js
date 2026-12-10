@@ -31,7 +31,7 @@ const LINKS = {
 const AREAS = [
   { id: "blr", name: "Bengaluru", sub: "GBA / BDA / BMRDA area" },
   { id: "klb", name: "Kalaburagi city", sub: "Mahanagara Palike / UDA area" },
-  { id: "gp",  name: "Village or panchayat", sub: "Gram Panchayat layout (e.g. Kusnoor)" }
+  { id: "gp",  name: "Village or panchayat", sub: "Gram Panchayat layout" }
 ];
 const KINDS = [
   { id: "layout", name: "Site in a new layout", sub: "Buying from the layout developer" },
@@ -141,7 +141,7 @@ const STAGES = [
   why: "An encumbrance certificate (EC) lists registered sales, mortgages and agreements. A loan on the land can follow it to you.",
   items: [
     { id: "ec", t: "Encumbrance certificate for the longest period you can get",
-      how: "On Kaveri EC search, pick district, taluk, hobli and village, choose agricultural or non-agricultural, and enter survey and hissa (and the property number for a site). Ask for the longest period you can. The online EC covers the computerised years (from about 2002 to 2003 in Kalaburagi); for older years ask the Sub-Registrar for a manual EC. Note: EC search by name has had limited hours (7 PM to 8 AM).", link: "ecSearch", verify: true },
+      how: "On Kaveri EC search, pick district, taluk, hobli and village, choose agricultural or non-agricultural, and enter survey and hissa (and the property number for a site). Ask for the longest period you can. The online EC covers only the computerised years; for older years ask the Sub-Registrar for a manual EC. Note: EC search by name has had limited hours (7 PM to 8 AM).", link: "ecSearch", verify: true },
     { id: "ecmatch", t: "EC entries match the title chain",
       how: "Every deed in your chain should appear. If a deed is missing from the EC, ask your advocate to search by document number at the Sub-Registrar and get it explained in writing." },
     { id: "nosale", t: "No other sale or sale agreement for this plot",

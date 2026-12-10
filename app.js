@@ -209,6 +209,64 @@ function speakSummary(p, v, ch) {
   speechSynthesis.speak(u);
 }
 
+// ---------- Claude summary ----------
+const CLAUDE_MODEL = "claude-opus-5-5";
+const CLAUDE_SYS = "You are a careful property-verification assistant for plot purchases in Karnataka, India. You are not a lawyer and must say so once. Use only the facts and document text provided; never invent fees, rules, record contents or URLs. If something is missing or unreadable, say what is needed. Write in plain, short English for a buyer reading on a phone. Use Indian number formats (lakh, crore) and the ₹ sign.";
+function caseFile(p) {
+  const L = [reportText(p), "", "DOCUMENT TEXT (read on the buyer's phone; may contain OCR errors)"];
+  (p.docs || []).forEach((d, i) => { if (d.text) L.push(`--- Document ${i + 1}: ${docName(d.type)}${d.file ? " (" + d.file + ")" : ""} ---`, d.text); });
+  return L.join("\n");
+}
+const ASK = "Review this plot purchase file. Give: 1) a one-line verdict (Stop / Conditional go / Go) with the main reason; 2) a short summary of the property, parties and price as the documents show them; 3) problems ranked High, Medium, Low, each with what to do; 4) anything that doesn't match between documents; 5) what documents or checks are still missing, with the official Karnataka portal to use; 6) questions to ask the seller and the advocate. Keep it under 500 words.";
+async function claudeSummary(p, out) {
+  const key = localStorage.getItem("plotcheck.key");
+  out.innerHTML = `<div class="card">Claude is reading your file…</div>`;
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true", "anthropic-beta": "server-side-fallback-2026-07-01" },
+      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 16000, thinking: { type: "adaptive" }, output_config: { effort: "medium" }, fallbacks: "default", system: CLAUDE_SYS, messages: [{ role: "user", content: caseFile(p) + "\n\n" + ASK }] })
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error((j.error && j.error.message) || ("HTTP " + res.status));
+    if (j.stop_reason === "refusal") throw new Error("Claude declined this request.");
+    const txt = (j.content || []).filter(b => b.type === "text").map(b => b.text).join("\n").trim();
+    p.summary = { at: new Date().toISOString(), text: txt }; save();
+    showSummary(p, out);
+  } catch (e) { out.innerHTML = `<div class="card"><b>Couldn't get the summary.</b><p class="small muted">${esc(e.message || e)}. Check your API key in ⋯ › Claude settings, or use "Copy for Claude" instead.</p></div>`; }
+}
+function mdLite(t) { return esc(t).replace(/^### (.*)$/gm, "<h3>$1</h3>").replace(/^## (.*)$/gm, "<h3>$1</h3>").replace(/^# (.*)$/gm, "<h3>$1</h3>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^\s*[-*] (.*)$/gm, "• $1").replace(/\n/g, "<br>"); }
+function showSummary(p, out) {
+  if (!p.summary) { out.innerHTML = ""; return; }
+  out.innerHTML = `<div class="card claude"><div class="row"><b class="grow">⚖️ Claude's summary</b><span class="small muted">${new Date(p.summary.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span></div><div class="small" style="margin-top:8px">${mdLite(p.summary.text)}</div>
+  <div class="btns"><button class="btn sm" id="sumSpeak">🔊 Read aloud</button><button class="btn sm" id="sumCopy">Copy</button></div><p class="small muted">Not legal advice. Get a licensed advocate's sign-off before paying.</p></div>`;
+  $("#sumCopy").onclick = () => navigator.clipboard?.writeText(p.summary.text).then(() => toast("Copied"));
+  $("#sumSpeak").onclick = () => { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(p.summary.text.replace(/[#*•]/g, "").replace(/₹/g, "rupees ")); u.lang = "en-IN"; speechSynthesis.speak(u); };
+}
+function claudeBlock(p) {
+  const has = !!localStorage.getItem("plotcheck.key");
+  return `<div class="card soft"><b>⚖️ Ask Claude for a summary</b><p class="small muted" style="margin:4px 0 10px">Claude reads your details and every document's text, then gives a verdict, problems ranked by risk, mismatches, what's missing and questions for the seller.</p>
+  <div class="btns" style="margin:0">${has ? '<button class="btn pri" id="sumGo">Get Claude\'s summary</button>' : '<button class="btn pri" id="sumKey">Set up in-app summary</button>'}<button class="btn" id="sumCopyCase">Copy for Claude app</button></div></div><div id="sumOut"></div>`;
+}
+function wireClaude(p) {
+  const out = $("#sumOut"); showSummary(p, out);
+  const g = $("#sumGo"); if (g) g.onclick = () => claudeSummary(p, out);
+  const k = $("#sumKey"); if (k) k.onclick = () => go("claude");
+  $("#sumCopyCase").onclick = () => navigator.clipboard?.writeText(caseFile(p) + "\n\n" + ASK).then(() => { toast("Copied. Paste it into Claude."); window.open("https://claude.ai/new", "_blank", "noopener"); }, () => toast("Copy not allowed here"));
+}
+function vClaudeSettings() {
+  const k = localStorage.getItem("plotcheck.key") || "";
+  app.innerHTML = `<h1>Claude settings</h1>
+  <div class="card"><p>Two ways to get Claude's summary of a plot:</p>
+  <p><b>1. Copy for Claude app</b> (no setup): copies the whole plot file, including the text of every document, and opens Claude. Paste it in the chat.</p>
+  <p><b>2. In-app summary</b>: add your own Anthropic API key. The summary then appears right inside Plot Check. API use is billed to your Anthropic account, separately from your Claude subscription. Get a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com ↗</a>.</p>
+  <label class="f"><span>Anthropic API key (stays on this device)</span><input id="apikey" type="password" autocomplete="off" value="${esc(k)}" placeholder="sk-ant-..."></label>
+  <div class="btns"><button class="btn pri" id="saveKey">Save</button>${k ? '<button class="btn danger" id="delKey">Remove key</button>' : ""}</div>
+  <p class="small muted">The key and your documents' text are sent only to Anthropic's API when you tap "Get Claude's summary". Model: Claude Opus 5.5.</p></div>`;
+  $("#saveKey").onclick = () => { const v = $("#apikey").value.trim(); if (v) localStorage.setItem("plotcheck.key", v); toast("Saved"); history.back(); };
+  const d = $("#delKey"); if (d) d.onclick = () => { localStorage.removeItem("plotcheck.key"); toast("Removed"); vClaudeSettings(); };
+}
+
 // ---------- files shared from WhatsApp etc. (Android share target) ----------
 let pendingShare = null;
 async function takeShared() {
@@ -249,8 +307,8 @@ function render() {
     $("#moreBtn").onclick = () => { const sh = $("#sheet"); sh.innerHTML = `<div class="sheetin">${TABS.filter(t => !BNAV.includes(t[0])).map(t => `<a href="#${t[0]}"><span class="bi">${t[2]}</span>${t[1]}</a>`).join("")}</div>`; sh.hidden = false; };
   }
   $("#bnav").hidden = !inPlot; $("#sheet").hidden = true;
-  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, chain: vChain, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout, share: vShare }[r] || vHome;
-  if (inPlot || ["home", "new", "portals", "flags", "about", "share"].includes(r)) V(a); else vHome();
+  const V = { home: vHome, new: vNew, plot: vPlot, details: vDetails, docs: vDocs, chain: vChain, steps: vSteps, stage: vStage, sites: vSites, cost: vCost, report: vReport, portals: vPortals, flags: vFlags, about: vAbout, share: vShare, claude: vClaudeSettings }[r] || vHome;
+  if (inPlot || ["home", "new", "portals", "flags", "about", "share", "claude"].includes(r)) V(a); else vHome();
   window.scrollTo(0, 0);
   const on = $("#tabs a.on"); if (on) on.scrollIntoView({ inline: "center", block: "nearest" });
 }
@@ -320,7 +378,7 @@ function demoPlot() {
 }
 function vNew() {
   app.innerHTML = `<h1>New plot</h1>
-  <label class="f"><span>A name for this plot</span><input id="nName" placeholder="e.g. Site 12, Kusnoor layout"></label>
+  <label class="f"><span>A name for this plot</span><input id="nName" placeholder="e.g. Site 12, Green Park layout"></label>
   <p><b>Where is it?</b></p><div class="choice">${AREAS.map((a, i) => `<label><input type="radio" name="area" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
   <p><b>What are you buying?</b></p><div class="choice">${KINDS.map((a, i) => `<label><input type="radio" name="kind" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
   <div class="btns"><button class="btn pri" id="create">Create</button></div>`;
@@ -345,17 +403,18 @@ function vPlot() {
     <a href="#steps" class="tile"><b>${pr.pct}%</b><span>Steps done</span></a>
   </div>
   <div class="btns"><button class="btn sm" id="speak">🔊 Read aloud</button><a class="btn sm" href="#docs/ask">📋 Ask the seller</a><a class="btn sm" href="#docs">📷 Read documents</a></div>
+  ${claudeBlock(p)}
   ${next.length ? `<h2>Do next</h2><div class="card"><ul class="chk">${next.map(([st, it]) => `<li><span class="ico">${st.icon}</span><div class="grow"><a href="#stage/${st.id}">${esc(it.t)}</a>${it.link ? `<div class="small">${linkHtml(it.link)}</div>` : ""}</div></li>`).join("")}</ul></div>` : ""}
   <h2>Automatic checks</h2>
   <p class="small muted">Worked out from your details, documents and payments. Add more in Details and Documents to get more checks.</p>
   <div class="card"><ul class="chk">${ch.map(c => `<li><span class="ico">${ico[c.lvl]}</span><div class="grow"><b>${esc(c.title)}</b><div class="small muted">${esc(c.detail)}</div></div></li>`).join("") || "<li>Nothing to check yet. Fill in Details.</li>"}</ul></div>
   <div class="btns"><a class="btn" href="#details">Edit details</a><a class="btn" href="#docs">Add a document</a><a class="btn" href="#report">Report</a><button class="btn danger" id="del">Delete plot</button></div>`;
-  $("#speak").onclick = () => speakSummary(p, v, ch);
+  $("#speak").onclick = () => speakSummary(p, v, ch); wireClaude(p);
   $("#del").onclick = () => { if (confirmBox(`Delete "${p.name}" from this device? This can't be undone unless you have a backup.`)) { S.plots = S.plots.filter(x => x !== p); S.cur = null; save(); go("home"); } };
 }
 
 const FIELDS = [
-  ["Location", [["district", "District"], ["taluk", "Taluk"], ["hobli", "Hobli / town"], ["village", "Village"], ["survey", "Survey no. and hissa", "e.g. 192/4"], ["site", "Site / plot no."], ["pid", "Property ID / ePID", "", "numeric"], ["layoutName", "Layout or project name"]]],
+  ["Location", [["district", "District"], ["taluk", "Taluk"], ["hobli", "Hobli / town"], ["village", "Village"], ["survey", "Survey no. and hissa", "e.g. 45/2"], ["site", "Site / plot no."], ["pid", "Property ID / ePID", "", "numeric"], ["layoutName", "Layout or project name"]]],
   ["Size", [["extent", "Area (sq m)", "", "decimal"], ["sides", "Four sides (m)", "e.g. 12 x 18"], ["road", "Road width in front (m)", "", "decimal"]]],
   ["Seller", [["seller", "Seller's name (as in deed)"], ["sellerFather", "Father's / husband's name"], ["developer", "Developer / company (if any)"]]],
   ["Price", [["price", "Price (₹)", "", "numeric"], ["gv", "Guidance value (₹ per sq m)", "From Kaveri", "decimal"], ["dealDate", "Planned registration date", "", "date"]]],
@@ -498,7 +557,7 @@ async function processFiles(files, p, draw) {
       const text = normDigits(raw); window._pcLastText = text;
       if (text.replace(/\s/g, "").length < 25) { st.innerHTML = "No readable text. Try a clearer, straight photo in good light, or type the details by hand."; continue; }
       const type = guessType(text, f.name), found = extract(text, p, how !== "pdf text");
-      const r = Object.assign({ type, file: f.name }, found.pick); results[i] = r;
+      const r = Object.assign({ type, file: f.name, text: text.slice(0, 15000) }, found.pick); results[i] = r;
       let deedHtml = "";
       if (type === "deed") {
         const A = analyzeDeed(text, p); r.review = A.checks.filter(c => c[0] !== "ok").map(c => c[0] + "|" + c[1]);
