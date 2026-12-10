@@ -155,9 +155,9 @@ function chainChecks(p) {
   for (let i = 1; i < ch.length; i++) if (ch[i].from && ch[i - 1].to && !anyMatch(ch[i].from, ch[i - 1].to))
     out.push({ lvl: "bad", title: "Gap in the title chain", detail: `${fmtD(ch[i - 1].date)}: went to "${ch[i - 1].to}". Next, ${fmtD(ch[i].date)}: "${ch[i].from}" transferred it. How did ${ch[i].from} get it?`, stage: "title" });
   ch.forEach(c => {
-    if (["sale", "gift", "release", "partition"].includes(c.how) && !c.ref) out.push({ lvl: "warn", title: `No document number for the ${c.how} of ${fmtD(c.date)}`, detail: "Every sale, gift, release or partition should be a registered document. Note its number and check it in the EC.", stage: "title" });
+    if (["sale", "gift", "release", "partition"].includes(c.how) && !c.ref) out.push({ lvl: "warn", title: `No document number for the ${c.how} ${c.date ? "of " + fmtD(c.date) : (c.from || "?") + " → " + (c.to || "?")}`, detail: "Every sale, gift, release or partition should be a registered document. Note its number and check it in the EC.", stage: "title" });
     if (c.how === "inheritance") out.push({ lvl: "info", title: `Inheritance on ${fmtD(c.date)}`, detail: "Match the legal-heir certificate and family tree. All heirs must sign the next sale or give a registered release.", stage: "title" });
-    if (!c.mr) out.push({ lvl: "warn", title: `No mutation noted for ${fmtD(c.date)}`, detail: "Each change should show as a mutation (MR) in the RTC or khata.", stage: "land" });
+    if (!c.mr) out.push({ lvl: "warn", title: `No mutation noted for ${c.date ? fmtD(c.date) : (c.from || "?") + " → " + (c.to || "?")}`, detail: "Each change should show as a mutation (MR) in the RTC or khata.", stage: "land" });
   });
   const last = ch[ch.length - 1];
   if (p.f.seller && last.to && !anyMatch(last.to, p.f.seller)) out.push({ lvl: "bad", title: "Chain doesn't end with the seller", detail: `The last owner in the chain is "${last.to}", but the seller is "${p.f.seller}".`, stage: "title" });
@@ -209,6 +209,168 @@ function speakSummary(p, v, ch) {
   speechSynthesis.speak(u);
 }
 
+// ---------- reading files (auto-added) ----------
+async function readOne(f, p) {
+  const { text: raw, how } = await fileToText(f, m => setQ(f._qid, m));
+  const text = normDigits(raw); window._pcLastText = text;
+  if (text.replace(/\s/g, "").length < 25) return { error: "No readable text. Retake the photo straight on, in good light." };
+  const type = guessType(text, f.name), found = extract(text, p, how !== "pdf text");
+  const d = Object.assign({ id: uid(), type, file: f.name, how, text: text.slice(0, 15000), added: Date.now() }, found.pick);
+  if (found.unclear) d.unclear = true;
+  if (type === "deed") {
+    const A = analyzeDeed(text, p); d.review = A.checks.filter(c => c[0] !== "ok").map(c => c[0] + "|" + c[1]); d.good = A.checks.filter(c => c[0] === "ok").map(c => c[1]);
+    if (A.f.vendor) d.owner = A.f.vendor; if (A.f.date) d.date = A.f.date.split(/[\/.-]/).reverse().join("-"); if (A.f.area) d.extent = String(A.f.area); if (A.f.regNo) d.ref = A.f.regNo;
+    d.deed = A.f; d.flags = [];
+  }
+  if (type === "ec") {
+    const fm = text.match(/from\s*date\s*:?\s*(\d{2})[-\/.](\d{2})[-\/.](\d{4})/i), tm = text.match(/to\s*date\s*:?\s*(\d{2})[-\/.](\d{2})[-\/.](\d{4})/i);
+    if (fm) d.from = `${fm[3]}-${fm[2]}-${fm[1]}`; if (tm) d.to = `${tm[3]}-${tm[2]}-${tm[1]}`;
+  }
+  return { doc: d };
+}
+function mergeFacts(p, d) {
+  const f = p.f, A = p.auto = p.auto || {};
+  const put = (k, v) => { if (v && !f[k]) { f[k] = String(v); A[k] = d.file || docName(d.type); } };
+  if (["rtc", "khata"].includes(d.type) && !d.unclear) put("seller", d.owner);
+  put("survey", d.survey); put("pid", d.pid);
+  if (d.deed) { put("site", d.deed.site); put("extent", d.deed.area); if (d.deed.ew && d.deed.ns) put("sides", `${d.deed.ew} m × ${d.deed.ns} m`); }
+  if (d.type === "khata") put("extent", d.extent);
+  if (d.type === "ec") { put("ecFrom", d.from); put("ecTo", d.to); }
+  if (d.deed && d.deed.vendor && d.deed.purchaser && !(p.chain || []).some(c => c.ref && c.ref === d.deed.regNo)) (p.chain = p.chain || []).push({ date: d.date || "", from: d.deed.vendor, to: d.deed.purchaser, how: "sale", ref: d.deed.regNo || "", mr: "" });
+}
+let queue = [];
+function setQ(id, msg) { const q = queue.find(x => x.id === id); if (q) { q.msg = msg; const el = document.getElementById("q" + id); if (el) $(".qm", el).textContent = msg; } }
+function drawQueue() {
+  const box = $("#queue"); if (!box) return;
+  box.innerHTML = queue.map(q => `<div class="qrow ${q.state}" id="q${q.id}"><span class="qi">${q.state === "done" ? "✅" : q.state === "err" ? "⚠️" : q.state === "wait" ? "⏳" : '<span class="spin"></span>'}</span><div class="grow"><b>${esc(q.name)}</b><div class="small muted qm">${esc(q.msg)}</div></div></div>`).join("");
+}
+let busy = false;
+async function addFiles(files, p, after) {
+  const h0 = location.hash;
+  [...files].slice(0, 40).forEach(f => { f._qid = uid(); queue.push({ id: f._qid, name: f.name, msg: "Waiting…", state: "wait", f }); });
+  drawQueue(); if (busy) return; busy = true;
+  while (true) {
+    const q = queue.find(x => x.state === "wait"); if (!q) break;
+    q.state = "run"; q.msg = "Reading…"; drawQueue();
+    try {
+      const r = await readOne(q.f, p);
+      if (r.error) { q.state = "err"; q.msg = r.error; }
+      else { (p.docs = p.docs || []).unshift(r.doc); mergeFacts(p, r.doc); save(); q.state = "done"; q.msg = `${docName(r.doc.type)}${r.doc.unclear ? " · text unclear, retake if you can" : ""}`; q.f = null; }
+    } catch (e) { q.state = "err"; q.msg = "Couldn't read: " + (e.message || e); }
+    drawQueue();
+  }
+  busy = false;
+  setTimeout(() => { queue = queue.filter(x => x.state === "err"); if (after && location.hash === h0) after(); }, 900);
+}
+function uploader(p) {
+  return `<div class="drop" id="drop">
+    <div class="dropic">📄</div>
+    <b>Add the property documents</b>
+    <p class="small muted">One file or many: photos, scans, PDFs, WhatsApp images. English and Kannada. Read on this device only.</p>
+    <div class="btns center-btns">
+      <label class="btn pri">📁 Choose files<input type="file" id="fileIn" accept="image/*,application/pdf" multiple hidden></label>
+      <label class="btn">📷 Take a photo<input type="file" id="camIn" accept="image/*" capture="environment" hidden></label>
+    </div>
+    <p class="small muted hide-m">or drag and drop files here</p>
+  </div><div id="queue"></div>`;
+}
+function wireUploader(p, after) {
+  const go2 = fs => { if (fs && fs.length) addFiles(fs, p, after); };
+  $("#fileIn").onchange = e => { go2(e.target.files); e.target.value = ""; };
+  $("#camIn").onchange = e => { go2(e.target.files); e.target.value = ""; };
+  const dz = $("#drop");
+  ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("over"); }));
+  dz.addEventListener("drop", e => go2(e.dataTransfer.files));
+  drawQueue();
+  if (pendingShare && pendingShare.length) { const f = pendingShare; pendingShare = null; go2(f); }
+}
+
+// ---------- what's missing ----------
+const NEED = [
+  ["deed", "Seller's title deed", "Shows how the seller got the land.", null],
+  ["rtc", "RTC / pahani", "Revenue record of owner and extent.", "rtcView"],
+  ["khata", "Khata / e-Khata / Form 9 or 11A", "Local body record in the seller's name.", null],
+  ["ec", "Encumbrance certificate (EC)", "Shows sales, loans and agreements on the land.", "ecSearch"],
+  ["conv", "Land conversion order", "Proves the land can be used for houses.", "rdgis"],
+  ["layout", "Layout approval and site release", "Proves the layout and your site are approved.", null],
+  ["sketch", "Survey sketch (Akarband, Form 10, tippan)", "Confirms the survey number's shape and extent.", "mojini"],
+  ["tax", "Property tax receipt", "Shows tax is paid up to date.", null]
+];
+function missingDocs(p) {
+  const have = new Set((p.docs || []).map(d => d.type));
+  return NEED.filter(n => !have.has(n[0]) && !(p.kind === "agri" && ["conv", "layout"].includes(n[0])) && !(p.kind === "resale" && n[0] === "layout" && have.has("deed")));
+}
+
+// ---------- the report screen ----------
+function vNew() {
+  app.innerHTML = `<h1>Check a property</h1><p class="muted">Two quick choices, then add the documents.</p>
+  <p><b>Where is it?</b></p><div class="choice">${AREAS.map((a, i) => `<label><input type="radio" name="area" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
+  <p><b>What are you buying?</b></p><div class="choice">${KINDS.map((a, i) => `<label><input type="radio" name="kind" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
+  <label class="f"><span>Name it (optional)</span><input id="nName" placeholder="e.g. Site 12, Green Park layout"></label>
+  <div class="btns"><button class="btn pri big" id="create">Next: add documents →</button></div>`;
+  $("#create").onclick = () => {
+    const n = S.plots.length + 1;
+    const p = { id: uid(), name: $("#nName").value.trim() || `Property ${n}`, area: $("input[name=area]:checked").value, kind: $("input[name=kind]:checked").value, f: {}, auto: {}, docs: [], chain: [], pays: [], st: {}, notes: {}, created: Date.now() };
+    S.plots.unshift(p); S.cur = p.id; save(); go("plot");
+  };
+}
+function vPlot() {
+  const p = plot(), docs = p.docs || [];
+  if (!docs.length && !Object.keys(p.f).length) {
+    app.innerHTML = `<div class="stepper"><span class="on">1 · Add files</span><span>2 · Read</span><span>3 · Report</span></div>${uploader(p)}
+    <div class="card soft small"><b>What to add</b><ul class="plain">${NEED.filter(n => !(p.kind === "agri" && ["conv", "layout"].includes(n[0]))).map(n => `<li>${esc(n[1])}</li>`).join("")}</ul>
+    Don't have them? <a href="#docs/ask">Send the seller a list on WhatsApp</a>.</div>`;
+    wireUploader(p, () => vPlot()); return;
+  }
+  const ch = autoChecks(p), v = verdict(p), pr = progress(p), sc = riskScore(p, ch, pr);
+  const bad = ch.filter(c => c.lvl === "bad"), warn = ch.filter(c => c.lvl === "warn" && !/not entered|not built/i.test(c.title)), ok = ch.filter(c => c.lvl === "ok");
+  const miss = missingDocs(p), f = p.f, A = p.auto || {};
+  const deeds = docs.filter(d => d.deed);
+  const rows = [
+    ["Seller (current owner)", f.seller], ["Site / plot no.", f.site], ["Survey no.", f.survey], ["Property ID", f.pid], ["Area", f.extent && `${f.extent} sq m${f.sides ? " (" + f.sides + ")" : ""}`], ["Price", f.price && lakh(num(f.price))],
+    ["EC period", f.ecFrom && f.ecTo && `${fmtD(f.ecFrom)} to ${fmtD(f.ecTo)}`]
+  ].filter(r => r[1]);
+  const kvRows = rows.map(([l, val]) => { const k = { "Seller (current owner)": "seller", "Site / plot no.": "site", "Survey no.": "survey", "Property ID": "pid", "Area": "extent" }[l]; return `<div class="kvr"><span>${l}</span><b>${esc(val)}</b>${k && A[k] ? `<small>from ${esc(A[k])}</small>` : ""}</div>`; }).join("");
+  const deedRows = deeds.map(d => `<div class="kvr"><span>Sale deed${d.ref ? " " + esc(d.ref) : ""}</span><b>${esc(d.deed.vendor || "?")} → ${esc(d.deed.purchaser || "?")}</b><small>${d.deed.price ? lakh(d.deed.price) : ""}${d.date ? " · " + fmtD(d.date) : ""}${d.deed.bounds && Object.keys(d.deed.bounds).length === 4 ? ` · E ${esc(d.deed.bounds.East)}, W ${esc(d.deed.bounds.West)}, N ${esc(d.deed.bounds.North)}, S ${esc(d.deed.bounds.South)}` : ""}</small></div>`).join("");
+  const li = (c, i) => `<li><span class="ico">${i}</span><div class="grow"><b>${esc(c.title)}</b><div class="small muted">${esc(c.detail)}</div></div></li>`;
+  app.innerHTML = `
+  <div class="verdict ${v.cls}"><div class="row"><div class="grow"><b>${esc(v.t)}</b>${esc(v.d)}</div>${ring(sc)}</div></div>
+  <div class="tiles">
+    <a href="#plot" data-jump="probs" class="tile t-bad"><b>${bad.length}</b><span>Problems</span></a>
+    <a href="#plot" data-jump="checks" class="tile t-warn"><b>${warn.length}</b><span>To check</span></a>
+    <a href="#plot" data-jump="missing" class="tile"><b>${miss.length}</b><span>Missing docs</span></a>
+    <a href="#docs" class="tile"><b>${docs.length}</b><span>Documents</span></a>
+  </div>
+  ${uploader(p)}
+  ${claudeBlock(p)}
+  <h2>🏠 The property</h2>
+  <div class="card">${kvRows || '<p class="muted small">Nothing found yet. Add the RTC, khata or sale deed.</p>'}${deedRows}<div class="btns" style="margin-bottom:0"><a class="btn sm" href="#details">✏️ Correct or add details</a></div></div>
+  <h2 id="probs">⛔ Problems ${bad.length ? `<span class="pill p-bad">${bad.length}</span>` : ""}</h2>
+  <div class="card">${bad.length ? `<ul class="chk">${bad.map(c => li(c, "⛔")).join("")}</ul>` : '<p class="muted small" style="margin:0">None found so far.</p>'}</div>
+  <h2 id="checks">⚠️ Things to check ${warn.length ? `<span class="pill p-warn">${warn.length}</span>` : ""}</h2>
+  <div class="card">${warn.length ? `<ul class="chk">${warn.map(c => li(c, "⚠️")).join("")}</ul>` : '<p class="muted small" style="margin:0">Nothing to check so far.</p>'}</div>
+  <h2 id="missing">📂 Documents still missing ${miss.length ? `<span class="pill p-info">${miss.length}</span>` : ""}</h2>
+  <div class="card">${miss.length ? `<ul class="chk">${miss.map(n => `<li><span class="ico">○</span><div class="grow"><b>${esc(n[1])}</b><div class="small muted">${esc(n[2])}${n[3] ? ` Get it: ${linkHtml(n[3])}` : " Ask the seller."}</div></div></li>`).join("")}</ul><div class="btns" style="margin-bottom:0"><a class="btn sm" href="#docs/ask">📋 Ask the seller on WhatsApp</a></div>` : '<p class="muted small" style="margin:0">You have every main document. 👍</p>'}</div>
+  ${ok.length || deeds.some(d => (d.good || []).length) ? `<details class="card"><summary><b>✅ Looks fine (${ok.length + deeds.reduce((a, d) => a + (d.good || []).length, 0)})</b></summary><ul class="chk">${ok.map(c => li(c, "✅")).join("")}${deeds.map(d => (d.good || []).map(g => `<li><span class="ico">✅</span><div class="small">${esc(g)}</div></li>`).join("")).join("")}</ul></details>` : ""}
+  <h2>🌐 Verify on official websites</h2>
+  <p class="small muted">Papers can be faked. Check the government records match. <a href="#sites">See all with values to type ›</a></p>
+  <div class="card"><ul class="chk">${["rdgis", "rtcView", "ecSearch", p.area === "blr" ? "eaasthiBlr" : p.area === "gp" ? "eswathu" : "eaasthi", "ecourts"].map(k => `<li><span class="ico">🔗</span><div class="grow">${linkHtml(k)}</div></li>`).join("")}</ul></div>
+  <h2>⚖️ For your advocate</h2>
+  <div class="grid2">
+    <a class="ft" href="#steps"><span>✅</span><b>Full checklist</b><small>${pr.done} of ${pr.tot} steps done</small></a>
+    <a class="ft" href="#chain"><span>🔗</span><b>Title chain</b><small>${(p.chain || []).length} owner change(s)</small></a>
+    <a class="ft" href="#cost"><span>₹</span><b>Costs</b><small>Stamp duty and fees</small></a>
+    <a class="ft" href="#report"><span>📑</span><b>Share report</b><small>WhatsApp, print, PDF</small></a>
+  </div>
+  <div class="btns"><button class="btn sm" id="speak">🔊 Read aloud</button><button class="btn sm danger" id="del">Delete this property</button></div>
+  <p class="small muted center">A checklist, not legal advice. Get a licensed advocate's sign-off before you pay.</p>`;
+  wireUploader(p, () => vPlot()); wireClaude(p);
+  app.querySelectorAll("[data-jump]").forEach(a => a.onclick = e => { e.preventDefault(); document.getElementById(a.dataset.jump).scrollIntoView({ behavior: "smooth" }); });
+  $("#speak").onclick = () => speakSummary(p, v, ch);
+  $("#del").onclick = () => { if (confirmBox(`Delete "${p.name}" from this device?`)) { S.plots = S.plots.filter(x => x !== p); S.cur = null; save(); go("home"); } };
+}
+
 // ---------- Claude summary ----------
 const CLAUDE_MODEL = "claude-opus-5-5";
 const CLAUDE_SYS = "You are a careful property-verification assistant for plot purchases in Karnataka, India. You are not a lawyer and must say so once. Use only the facts and document text provided; never invent fees, rules, record contents or URLs. If something is missing or unreadable, say what is needed. Write in plain, short English for a buyer reading on a phone. Use Indian number formats (lakh, crore) and the ₹ sign.";
@@ -243,15 +405,29 @@ function showSummary(p, out) {
   $("#sumCopy").onclick = () => navigator.clipboard?.writeText(p.summary.text).then(() => toast("Copied"));
   $("#sumSpeak").onclick = () => { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(p.summary.text.replace(/[#*•]/g, "").replace(/₹/g, "rupees ")); u.lang = "en-IN"; speechSynthesis.speak(u); };
 }
+function lookupPrompt(p) {
+  const f = p.f, area = AREAS.find(a => a.id === p.area)?.name || "";
+  const L = [`Run a property check (Karnataka). Look up this plot on the official websites in my browser. I will do any logins, OTPs and captchas. Don't pay, book or submit anything.`, "",
+    `Area: ${area}. Type: ${KINDS.find(k => k.id === p.kind)?.name}.`];
+  [["District", f.district], ["Taluk", f.taluk], ["Hobli", f.hobli], ["Village", f.village], ["Survey no. and hissa", f.survey], ["Site no.", f.site], ["Property ID / ePID", f.pid], ["Seller", f.seller], ["Layout", f.layoutName], ["RERA no.", f.reraNo]].forEach(([l, v]) => { if (v) L.push(`${l}: ${v}`); });
+  L.push("", "Check these and save what each shows, with the date:");
+  const sites = ["rdgis", "rtcView", "mutStatus", "ecSearch", "kaveri", ...(p.area === "blr" ? ["eaasthiBlr", "btoa"] : p.area === "gp" ? ["eswathu"] : ["eaasthi"]), "recordRoom", "ecourts", "cersai", ...(p.kind === "layout" ? ["rera"] : [])];
+  sites.forEach(k => L.push(`- ${LINKS[k].label}: ${LINKS[k].url}`));
+  L.push("", "Then compare what the websites show with the facts below and give me: verdict, problems ranked by risk, mismatches, what's missing, and next steps. Not legal advice.", "", "MY FILE SO FAR:", reportText(p));
+  return L.join("\n");
+}
 function claudeBlock(p) {
   const has = !!localStorage.getItem("plotcheck.key");
   return `<div class="card soft"><b>⚖️ Ask Claude for a summary</b><p class="small muted" style="margin:4px 0 10px">Claude reads your details and every document's text, then gives a verdict, problems ranked by risk, mismatches, what's missing and questions for the seller.</p>
-  <div class="btns" style="margin:0">${has ? '<button class="btn pri" id="sumGo">Get Claude\'s summary</button>' : '<button class="btn pri" id="sumKey">Set up in-app summary</button>'}<button class="btn" id="sumCopyCase">Copy for Claude app</button></div></div><div id="sumOut"></div>`;
+  <div class="btns" style="margin:0">${has ? '<button class="btn pri" id="sumGo">Get Claude\'s summary</button>' : '<button class="btn pri" id="sumKey">Set up in-app summary</button>'}<button class="btn" id="sumCopyCase">Copy for Claude app</button></div>
+  <hr class="sep"><b>🌐 Have Claude check the websites</b><p class="small muted" style="margin:4px 0 10px">Claude opens Bhoomi, RD GIS, Kaveri EC, ${p.area === "blr" ? "BBMP/GBA e-Khata" : p.area === "gp" ? "e-Swathu" : "e-Aasthi"}, eCourts and more in your browser, using this plot's details, and compares the records with your documents. You do the logins and captchas. Works in the Claude desktop app.</p>
+  <button class="btn" id="lookGo">Copy request and open Claude</button></div><div id="sumOut"></div>`;
 }
 function wireClaude(p) {
   const out = $("#sumOut"); showSummary(p, out);
   const g = $("#sumGo"); if (g) g.onclick = () => claudeSummary(p, out);
   const k = $("#sumKey"); if (k) k.onclick = () => go("claude");
+  $("#lookGo").onclick = () => navigator.clipboard?.writeText(lookupPrompt(p)).then(() => { toast("Copied. Paste it into Claude."); window.open("https://claude.ai/new", "_blank", "noopener"); }, () => toast("Copy not allowed here"));
   $("#sumCopyCase").onclick = () => navigator.clipboard?.writeText(caseFile(p) + "\n\n" + ASK).then(() => { toast("Copied. Paste it into Claude."); window.open("https://claude.ai/new", "_blank", "noopener"); }, () => toast("Copy not allowed here"));
 }
 function vClaudeSettings() {
@@ -279,14 +455,14 @@ async function vShare() {
   if (!files.length) { app.innerHTML = `<div class="card empty">Nothing was shared. Share photos or PDFs to Plot Check from WhatsApp or your gallery.</div>`; return; }
   pendingShare = files;
   app.innerHTML = `<h1>${files.length} file${files.length > 1 ? "s" : ""} received</h1><p class="muted">Which plot are they for?</p>` +
-    S.plots.map(p => `<div class="card"><a class="stage" href="#docs" data-open="${p.id}"><span class="ic">📍</span><b class="grow">${esc(p.name)}</b><span>›</span></a></div>`).join("") +
+    S.plots.map(p => `<div class="card"><a class="stage" href="#plot" data-open="${p.id}"><span class="ic">📍</span><b class="grow">${esc(p.name)}</b><span>›</span></a></div>`).join("") +
     `<div class="btns"><a class="btn pri" href="#new">+ New plot</a></div>`;
   app.querySelectorAll("[data-open]").forEach(a => a.onclick = () => { S.cur = a.dataset.open; save(); });
 }
 
 // ---------- routing ----------
-const TABS = [["plot", "Summary", "🏠"], ["docs", "Documents", "📄"], ["chain", "Title chain", "🔗"], ["steps", "Steps", "✅"], ["details", "Details", "✏️"], ["sites", "Websites", "🌐"], ["cost", "Costs", "₹"], ["report", "Report", "📑"]];
-const BNAV = ["plot", "docs", "chain", "steps"];
+const TABS = [["plot", "Report", "📋"], ["docs", "Documents", "📄"], ["sites", "Verify online", "🌐"], ["steps", "Checklist", "✅"], ["chain", "Title chain", "🔗"], ["details", "Details", "✏️"], ["cost", "Costs", "₹"], ["report", "Share", "📤"]];
+const BNAV = ["plot", "docs", "sites"];
 function go(h) { location.hash = h; }
 window.addEventListener("hashchange", render);
 function render() {
@@ -303,7 +479,7 @@ function render() {
   if (inPlot) {
     $("#tabs").innerHTML = TABS.map(t => `<a href="#${t[0]}" class="${cur === t[0] ? "on" : ""}"><span>${t[2]}</span>${t[1]}</a>`).join("");
     const more = !BNAV.includes(cur);
-    $("#bnav").innerHTML = BNAV.map(k => { const t = TABS.find(x => x[0] === k); return `<a href="#${k}" class="${cur === k ? "on" : ""}"><span class="bi">${t[2]}</span>${t[1].replace("Title chain", "Chain")}</a>`; }).join("") + `<button id="moreBtn" class="${more ? "on" : ""}"><span class="bi">⋯</span>More</button>`;
+    $("#bnav").innerHTML = BNAV.map(k => { const t = TABS.find(x => x[0] === k); return `<a href="#${k}" class="${cur === k ? "on" : ""}"><span class="bi">${t[2]}</span>${t[1].replace("Verify online", "Verify")}</a>`; }).join("") + `<button id="moreBtn" class="${more ? "on" : ""}"><span class="bi">⋯</span>More</button>`;
     $("#moreBtn").onclick = () => { const sh = $("#sheet"); sh.innerHTML = `<div class="sheetin">${TABS.filter(t => !BNAV.includes(t[0])).map(t => `<a href="#${t[0]}"><span class="bi">${t[2]}</span>${t[1]}</a>`).join("")}</div>`; sh.hidden = false; };
   }
   $("#bnav").hidden = !inPlot; $("#sheet").hidden = true;
@@ -376,42 +552,6 @@ function demoPlot() {
     chain: [{ date: "1995-06-01", from: "Basappa", to: "Mallappa, Shivappa", how: "inheritance", ref: "", mr: "MR 3/1995-96" }, { date: "2023-02-20", from: "Mallappa, Shivappa", to: "Ravi Kumar Patil", how: "sale", ref: "XYZ-1-01111-2022-23", mr: "MR 40/2022-23" }],
     pays: [{ date: "2026-11-01", amt: "50000", mode: "upi", ref: "" }], st: { "seller.id": "ok", "land.rtc": "ok" }, notes: {} };
 }
-function vNew() {
-  app.innerHTML = `<h1>New plot</h1>
-  <label class="f"><span>A name for this plot</span><input id="nName" placeholder="e.g. Site 12, Green Park layout"></label>
-  <p><b>Where is it?</b></p><div class="choice">${AREAS.map((a, i) => `<label><input type="radio" name="area" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
-  <p><b>What are you buying?</b></p><div class="choice">${KINDS.map((a, i) => `<label><input type="radio" name="kind" value="${a.id}" ${i === 0 ? "checked" : ""}><div><b>${a.name}</b><small>${a.sub}</small></div></label>`).join("")}</div>
-  <div class="btns"><button class="btn pri" id="create">Create</button></div>`;
-  $("#create").onclick = () => {
-    const p = { id: uid(), name: $("#nName").value.trim() || "My plot", area: $("input[name=area]:checked").value, kind: $("input[name=kind]:checked").value, f: {}, docs: [], chain: [], pays: [], st: {}, notes: {}, created: Date.now() };
-    S.plots.unshift(p); S.cur = p.id; save(); go(pendingShare ? "docs" : "details");
-  };
-}
-function vPlot() {
-  const p = plot(), v = verdict(p), pr = progress(p), ch = autoChecks(p);
-  const order = { bad: 0, warn: 1, info: 2, ok: 3 };
-  ch.sort((a, b) => order[a.lvl] - order[b.lvl]);
-  const ico = { bad: "⛔", warn: "⚠️", info: "ℹ️", ok: "✅" };
-  const next = []; STAGES.some(st => stageItems(st, p).some(it => { if (!p.st[st.id + "." + it.id]) { next.push([st, it]); } return next.length >= 3; }));
-  const sc = riskScore(p, ch, pr);
-  app.innerHTML = `
-  <div class="verdict ${v.cls}"><div class="row"><div class="grow"><b>${esc(v.t)}</b>${esc(v.d)}</div>${ring(sc)}</div></div>
-  <div class="tiles">
-    <a href="#plot" class="tile t-bad"><b>${ch.filter(c => c.lvl === "bad").length}</b><span>Problems</span></a>
-    <a href="#plot" class="tile t-warn"><b>${ch.filter(c => c.lvl === "warn").length}</b><span>To look into</span></a>
-    <a href="#docs" class="tile"><b>${(p.docs || []).length}</b><span>Documents</span></a>
-    <a href="#steps" class="tile"><b>${pr.pct}%</b><span>Steps done</span></a>
-  </div>
-  <div class="btns"><button class="btn sm" id="speak">🔊 Read aloud</button><a class="btn sm" href="#docs/ask">📋 Ask the seller</a><a class="btn sm" href="#docs">📷 Read documents</a></div>
-  ${claudeBlock(p)}
-  ${next.length ? `<h2>Do next</h2><div class="card"><ul class="chk">${next.map(([st, it]) => `<li><span class="ico">${st.icon}</span><div class="grow"><a href="#stage/${st.id}">${esc(it.t)}</a>${it.link ? `<div class="small">${linkHtml(it.link)}</div>` : ""}</div></li>`).join("")}</ul></div>` : ""}
-  <h2>Automatic checks</h2>
-  <p class="small muted">Worked out from your details, documents and payments. Add more in Details and Documents to get more checks.</p>
-  <div class="card"><ul class="chk">${ch.map(c => `<li><span class="ico">${ico[c.lvl]}</span><div class="grow"><b>${esc(c.title)}</b><div class="small muted">${esc(c.detail)}</div></div></li>`).join("") || "<li>Nothing to check yet. Fill in Details.</li>"}</ul></div>
-  <div class="btns"><a class="btn" href="#details">Edit details</a><a class="btn" href="#docs">Add a document</a><a class="btn" href="#report">Report</a><button class="btn danger" id="del">Delete plot</button></div>`;
-  $("#speak").onclick = () => speakSummary(p, v, ch); wireClaude(p);
-  $("#del").onclick = () => { if (confirmBox(`Delete "${p.name}" from this device? This can't be undone unless you have a backup.`)) { S.plots = S.plots.filter(x => x !== p); S.cur = null; save(); go("home"); } };
-}
 
 const FIELDS = [
   ["Location", [["district", "District"], ["taluk", "Taluk"], ["hobli", "Hobli / town"], ["village", "Village"], ["survey", "Survey no. and hissa", "e.g. 45/2"], ["site", "Site / plot no."], ["pid", "Property ID / ePID", "", "numeric"], ["layoutName", "Layout or project name"]]],
@@ -472,25 +612,27 @@ function vAsk() {
   $("#copyAsk").onclick = () => navigator.clipboard?.writeText(txt).then(() => toast("Copied"), () => toast("Copy not allowed here"));
   app.querySelectorAll("input[type=checkbox]").forEach(c => c.onchange = () => { p.asked = p.asked || {}; p.asked[c.id.slice(1)] = c.checked; save(); });
 }
+const DOC_ICON = { deed: "📜", rtc: "🌾", khata: "🏷️", ec: "🔒", conv: "🔄", layout: "🗺️", sketch: "📐", tax: "🧾", other: "📄" };
 function vDocs(sub) {
   if (sub === "ask") return vAsk();
   const p = plot();
-  app.innerHTML = `<h1>Documents</h1>
-  <div class="card soft"><b>📷 Got photos, scans or WhatsApp files from the seller?</b><p class="small muted" style="margin:4px 0 10px">Pick them all at once. The app reads English and Kannada, works out what each document is, checks sale deeds clause by clause, and compares everything with your details. Files stay on this device. On Android you can also share straight from WhatsApp to Plot Check.</p>
-  <label class="btn pri">Read photos or PDFs<input type="file" id="pdfIn" accept="image/*,application/pdf" multiple hidden></label></div>
-  <div class="btns"><button class="btn sm" id="addDoc">＋ Type in a document</button><a class="btn sm" href="#docs/ask">📋 What to ask the seller for</a></div>
-  <div id="scan"></div><div id="docList"></div>`;
+  app.innerHTML = `<h1>Documents</h1>${uploader(p)}
+  <div class="btns"><button class="btn sm" id="addDoc">＋ Type in a document by hand</button><a class="btn sm" href="#docs/ask">📋 What to ask the seller for</a></div>
+  <div id="docList"></div>`;
   const draw = () => {
-    $("#docList").innerHTML = (p.docs || []).map((d, i) => `<div class="card" data-i="${i}"><div class="row"><select data-dk="type" class="grow">${DOC_TYPES.map(t => `<option value="${t[0]}" ${d.type === t[0] ? "selected" : ""}>${t[1]}</option>`).join("")}</select><button class="btn sm danger" data-rm>Remove</button></div>
-    <div class="fgrid" style="margin-top:8px">${[["owner", "Owner / seller named"], ["survey", "Survey no."], ["extent", "Area (sq m)"], ["pid", "Property ID"], ["date", "Document date", "date"], ["ref", "Doc / order no."]].map(([k, l, t]) => `<label class="f"><span>${l}</span><input data-dk="${k}" ${t ? `type="${t}"` : ""} value="${esc(d[k] || "")}"></label>`).join("")}</div>
-    ${d.file ? `<div class="small muted">From file: ${esc(d.file)}</div>` : ""}
-    ${(d.flags || []).length ? `<div class="small">${d.flags.map(x => `⚠️ ${esc(x)}`).join("<br>")}</div>` : ""}</div>`).join("") || `<div class="card empty muted">No documents yet.</div>`;
-    $("#docList").querySelectorAll("[data-dk]").forEach(el => el.oninput = el.onchange = () => { p.docs[+el.closest("[data-i]").dataset.i][el.dataset.dk] = el.value.trim(); save(); });
+    const ic = { ok: "✅", warn: "⚠️", bad: "⛔", info: "ℹ️" };
+    $("#docList").innerHTML = (p.docs || []).map((d, i) => `<details class="card doc" data-i="${i}"><summary class="row"><span class="docic">${DOC_ICON[d.type] || "📄"}</span><div class="grow"><b>${esc(docName(d.type))}</b><div class="small muted">${esc([d.file, d.owner, d.survey && "Sy " + d.survey, d.ref].filter(Boolean).join(" · ") || "Tap to fill in")}</div></div>${(d.review || []).some(r => r.startsWith("bad")) ? '<span class="pill p-bad">Problem</span>' : (d.review || []).some(r => r.startsWith("warn")) || (d.flags || []).length || d.unclear ? '<span class="pill p-warn">Check</span>' : ""}</summary>
+    ${d.unclear ? '<p class="small" style="color:var(--warn)">⚠️ The text was hard to read. Retake the photo straight on, in good light, or download the PDF from the official site.</p>' : ""}
+    ${(d.review || []).length || (d.good || []).length ? `<div class="review"><b>Sale deed review</b><ul class="chk">${(d.review || []).map(r => { const [l, m] = r.split("|"); return `<li><span class="ico">${ic[l]}</span><div class="small">${esc(m)}</div></li>`; }).join("")}${(d.good || []).map(g => `<li><span class="ico">✅</span><div class="small">${esc(g)}</div></li>`).join("")}</ul></div>` : ""}
+    ${(d.flags || []).length ? `<p class="small">⚠️ ${d.flags.map(esc).join(", ")}</p>` : ""}
+    <div class="fgrid"><label class="f"><span>Type</span><select data-dk="type">${DOC_TYPES.map(t => `<option value="${t[0]}" ${d.type === t[0] ? "selected" : ""}>${t[1]}</option>`).join("")}</select></label>${[["owner", "Owner / seller named"], ["survey", "Survey no."], ["extent", "Area (sq m)"], ["pid", "Property ID"], ["date", "Document date", "date"], ["ref", "Doc / order no."]].map(([k, l, t]) => `<label class="f"><span>${l}</span><input data-dk="${k}" ${t ? `type="${t}"` : ""} value="${esc(d[k] || "")}"></label>`).join("")}</div>
+    ${d.text ? `<details class="small"><summary>Show the text it read</summary><pre class="rep" style="max-height:240px;overflow:auto">${esc(d.text.slice(0, 8000))}</pre></details>` : ""}
+    <button class="btn sm danger" data-rm>Remove this document</button></details>`).join("") || `<div class="card empty muted">No documents yet.</div>`;
+    $("#docList").querySelectorAll("[data-dk]").forEach(el => el.onchange = () => { p.docs[+el.closest("[data-i]").dataset.i][el.dataset.dk] = el.value.trim(); save(); });
     $("#docList").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { p.docs.splice(+b.closest("[data-i]").dataset.i, 1); save(); draw(); });
   };
-  $("#addDoc").onclick = () => { (p.docs = p.docs || []).unshift({ type: "rtc" }); save(); draw(); };
-  $("#pdfIn").onchange = e => { const f = e.target.files; if (f.length) processFiles(f, p, draw); e.target.value = ""; };
-  if (pendingShare && pendingShare.length) { const f = pendingShare; pendingShare = null; processFiles(f, p, draw); }
+  $("#addDoc").onclick = () => { (p.docs = p.docs || []).unshift({ type: "rtc" }); save(); draw(); $("#docList details").open = true; };
+  wireUploader(p, draw);
   draw();
 }
 let pdfjs = null, ocrWorker = null;
@@ -545,43 +687,6 @@ async function fileToText(file, onStep) {
   }
   return { text, how: "scanned pdf" };
 }
-async function processFiles(files, p, draw) {
-  const box = $("#scan"); files = [...files].slice(0, 30);
-  box.innerHTML = files.map((f, i) => `<div class="card" id="sc${i}"><b>${esc(f.name)}</b><div class="small muted st">Waiting…</div></div>`).join("") +
-    (files.length > 1 ? `<div class="btns" id="allBtns" hidden><button class="btn pri" id="addAll">Add all as documents</button><button class="btn" id="dropAll">Dismiss all</button></div>` : "");
-  const results = [];
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i], el = $("#sc" + i), st = $(".st", el);
-    try {
-      const { text: raw, how } = await fileToText(f, m => st.textContent = m);
-      const text = normDigits(raw); window._pcLastText = text;
-      if (text.replace(/\s/g, "").length < 25) { st.innerHTML = "No readable text. Try a clearer, straight photo in good light, or type the details by hand."; continue; }
-      const type = guessType(text, f.name), found = extract(text, p, how !== "pdf text");
-      const r = Object.assign({ type, file: f.name, text: text.slice(0, 15000) }, found.pick); results[i] = r;
-      let deedHtml = "";
-      if (type === "deed") {
-        const A = analyzeDeed(text, p); r.review = A.checks.filter(c => c[0] !== "ok").map(c => c[0] + "|" + c[1]);
-        if (A.f.vendor) r.owner = A.f.vendor; if (A.f.date) r.date = A.f.date.split(/[\/.-]/).reverse().join("-"); if (A.f.area) r.extent = String(A.f.area); if (A.f.regNo) r.ref = A.f.regNo;
-        r.deed = A.f;
-        r.flags = [];
-        const ic = { ok: "✅", warn: "⚠️", bad: "⛔", info: "ℹ️" };
-        deedHtml = `<div class="review"><b>Sale deed review</b><ul class="chk">${A.checks.map(c => `<li><span class="ico">${ic[c[0]]}</span><div class="small">${esc(c[1])}</div></li>`).join("")}</ul>
-        ${A.f.vendor && A.f.purchaser ? `<button class="btn sm chainadd">+ Add to title chain: ${esc(A.f.vendor)} → ${esc(A.f.purchaser)}</button>` : ""}</div>`;
-      }
-      el.innerHTML = `<div class="row"><b class="grow">${esc(f.name)}</b><span class="pill p-info">${esc(docName(type))}?</span></div><div class="small muted">Read from ${how}</div>${deedHtml}${found.html}
-      <details class="small"><summary>Show the text it read</summary><pre class="rep" style="max-height:220px;overflow:auto">${esc(raw.slice(0, 6000))}</pre></details>
-      <div class="btns"><select class="tsel">${DOC_TYPES.map(t => `<option value="${t[0]}" ${type === t[0] ? "selected" : ""}>${t[1]}</option>`).join("")}</select><button class="btn pri sm use">Add as document</button><button class="btn sm drop">Dismiss</button></div>`;
-      $(".tsel", el).onchange = e => r.type = e.target.value;
-      const ca = $(".chainadd", el); if (ca) ca.onclick = () => { (p.chain = p.chain || []).push({ date: r.date || "", from: r.deed.vendor, to: r.deed.purchaser, how: "sale", ref: r.deed.regNo || "", mr: "" }); save(); ca.disabled = true; ca.textContent = "Added to title chain ✓"; };
-      el.querySelectorAll("[data-set]").forEach(c => c.onclick = () => { const [k, v] = c.dataset.set.split("|"); r[k] = v; el.querySelectorAll(`[data-set^="${k}|"]`).forEach(x => x.style.outline = ""); c.style.outline = "2px solid var(--acc)"; });
-      $(".use", el).onclick = () => { (p.docs = p.docs || []).unshift(Object.assign({}, r)); save(); el.remove(); results[i] = null; draw(); toast("Added. Check the values."); };
-      $(".drop", el).onclick = () => { el.remove(); results[i] = null; };
-    } catch (err) { st.textContent = "Couldn't read this file: " + (err && err.message || err) + ". It may be password protected."; }
-  }
-  const ab = $("#allBtns");
-  if (ab) { ab.hidden = false; $("#addAll").onclick = () => { results.filter(Boolean).forEach(r => (p.docs = p.docs || []).unshift(Object.assign({}, r))); save(); box.innerHTML = ""; draw(); toast("All added. Check the values."); }; $("#dropAll").onclick = () => box.innerHTML = ""; }
-  if (ocrWorker) { /* keep worker warm for next batch */ }
-}
 function guessType(t, name) {
   const s = (t + " " + name).toLowerCase();
   const R = {
@@ -603,15 +708,15 @@ function analyzeDeed(t, p) {
   const f = {}, C = [], add = (l, m) => C.push([l, m]);
   const flat = t.replace(/\s+/g, " ");
   const parts = flat.split(/IN FAVOU?R OF/i);
-  const nm = x => { const m = (x || "").match(/(?:SRI|SMT|SHRI|KUM)\.?\s*([A-Z][A-Za-z. ]{3,40}?)\s*,?\s*[SDW5]\s*\/\s*[O0o]\b/i); return m ? m[1].replace(/\s+/g, " ").trim() : ""; };
+  const nm = x => { const m = (x || "").match(/(?:SRI|SMT|SHRI|KUM)\.?\s*([A-Z][A-Za-z. ]{3,40}?)\s*,?\s*[SDW5]\s*\/\s*[O0o]\b/i) || (x || "").match(/\b([A-Z][A-Z.]+(?: [A-Z][A-Z.]+){0,4})\s*,?\s*[SDW5]\s*\/\s*[O0o]\b/); return m ? m[1].replace(/\s+/g, " ").trim() : ""; };
   f.vendor = nm(parts[0]); f.purchaser = parts[1] ? nm(parts[1]) : "";
   const pm = flat.match(/consideration (?:of|amount of)?\s*(?:rs\.?|₹)\s*([\d,;]{4,})/i) || flat.match(/(?:rs\.?|₹)\s*([\d,;]{5,})\s*\/?-?\s*\(\s*[A-Za-z ]+only\s*\)/i);
   f.price = pm ? WORDN(pm[1]) : null;
   const dm = flat.match(/\((\d{2}[\/.-]\d{2}[\/.-]\d{4})\)/); f.date = dm ? dm[1] : "";
   const sm = flat.match(/site\s*no\.?\s*0*(\d+)/i); f.site = sm ? sm[1] : "";
-  const ew = flat.match(/east to west\s*:?\s*([\d.]+)\s*m/i), ns = flat.match(/north to south\s*:?\s*([\d.]+)\s*m/i), ar = [...flat.matchAll(/measuring\s*:?\s*([\d.]+)\s*sq\.?\s*m/gi)].pop();
+  const ew = flat.match(/east[\s-]*(?:to[\s-]*)?west\s*:?\s*(?:measuring\s*)?([\d.]+)\s*(?:m\b|mtr|met)/i), ns = flat.match(/north[\s-]*(?:to[\s-]*)?south\s*:?\s*(?:measuring\s*)?([\d.]+)\s*(?:m\b|mtr|met)/i), ar = [...flat.matchAll(/(?:measuring|in all|total(?: area)?(?: of)?)\s*:?\s*([\d.]+)\s*(?:sq\.?\s*m|square\s*met)/gi)].pop();
   f.ew = ew && +ew[1]; f.ns = ns && +ns[1]; f.area = ar && +ar[1];
-  const b = {}; ["East", "West", "North", "South"].forEach(d => { const m = flat.match(new RegExp(d + "\\s*by\\s*:?\\s*([^:]{2,40}?)(?=\\s*(?:East|West|North|South)\\s*by|\\s*page|\\s*IN WITNESS|$)", "i")); if (m) b[d] = m[1].replace(/[.,;]\s*$/, "").trim(); });
+  const b = {}; ["East", "West", "North", "South"].forEach(d => { const m = flat.match(new RegExp(d + "\\s*by\\s*:?\\s*([^:]{2,40}?)(?=\\s*(?:East|West|North|South)\\s*by|\\s*page|\\s*IN WITNESS|(?<!\\b(?:No|Sy|Sri|Smt))\\.\\s+[A-Z]|\\.?$)", "i")); if (m) b[d] = m[1].replace(/[.,;]\s*$/, "").trim(); });
   f.bounds = b;
   const reg = flat.match(/\b[A-Z]{2,5}-\d{1,2}-\d{3,6}-\d{4}-\d{2}\b/g) || []; f.regNo = reg.length ? reg[reg.length - 1] : "";
   // checks
@@ -634,7 +739,7 @@ function analyzeDeed(t, p) {
   /release/i.test(flat) ? add("ok", "Refers to the site release.") : add("warn", "No reference to the site release order.");
   /free from (all )?(kinds of )?encumbrance/i.test(flat) ? add("ok", "Seller says it's free from encumbrances.") : add("warn", "No 'free from encumbrances' statement.");
   /indemni/i.test(flat) ? add("ok", "Seller gives an indemnity.") : add("warn", "No indemnity from the seller for title defects.");
-  const kStrong = /(shall|will|undertake|agrees?)[^.]{0,100}(sign|cooperat|assist|help)[^.]{0,100}(khata|katha)|(khata|katha)[^.]{0,100}(shall|will)[^.]{0,60}(sign|cooperat|assist)/i.test(flat);
+  const kStrong = /(shall|will|undertake|agrees?)[^.]{0,60}(khata|katha)[^.]{0,40}transfer|(shall|will|undertake|agrees?)[^.]{0,100}(sign|cooperat|assist|help)[^.]{0,100}(khata|katha)|(khata|katha)[^.]{0,100}(shall|will)[^.]{0,60}(sign|cooperat|assist)/i.test(flat);
   const kWeak = /no objection[\s\S]{0,120}(khata|katha)|(khata|katha)[\s\S]{0,120}no objection/i.test(flat);
   kStrong ? add("ok", "Seller must sign or cooperate for the khata transfer.") : kWeak ? add("warn", "Seller only says 'no objection' to the khata transfer. That doesn't oblige them to sign the papers. Add a clause that they will sign and cooperate within a fixed time.") : add("warn", "No clause making the seller help transfer the khata.");
   /witness/i.test(flat) ? add("ok", "Has a witnesses section.") : add("warn", "No witnesses found.");
@@ -668,7 +773,7 @@ function extract(t, p, ocr) {
     (sellerSeen === true ? `<div class="small">✅ Seller's name appears in the text</div>` : sellerSeen === false ? `<div class="small">⚠️ Seller's name not found in the text (may be in Kannada)</div>` : "") +
     (flags.length ? `<div class="small">⚠️ Words to look at: ${flags.map(esc).join(", ")}</div>` : "") +
     (/ecc number|encumbrance/i.test(t) && dates.length ? `<div class="small muted">Tip: copy the EC's "from" and "to" dates into Details.</div>` : "");
-  return { html: html || `<p class="small muted">No survey numbers, IDs or areas recognised.</p>`, pick };
+  return { html: html || `<p class="small muted">No survey numbers, IDs or areas recognised.</p>`, pick, unclear };
 }
 
 // ---------- steps ----------
@@ -794,7 +899,7 @@ function vAbout() {
   <p><b>It is not legal advice</b> and can't see government records itself. Rules, fees and websites change. Steps marked "confirm" are reported rules or common practice. Always get a written title opinion from a licensed local advocate.</p>
   <p><b>Privacy:</b> everything stays in this browser on this device. Nothing is uploaded. Clearing browser data deletes it, so back up from the ⋯ menu.</p>
   <h2>Sources</h2><div class="card"><ul class="chk">${SOURCES.map(([l, u]) => `<li><span class="ico">📰</span><a href="${u}" target="_blank" rel="noopener">${esc(l)} ↗</a></li>`).join("")}</ul></div>
-  <p class="small muted">PDF reading uses PDF.js (Apache 2.0, Mozilla). Photo and scan reading uses Tesseract.js (Apache 2.0) with English and Kannada data. Version 1.1, December 2026.</p>`;
+  <p class="small muted">PDF reading uses PDF.js (Apache 2.0, Mozilla). Photo and scan reading uses Tesseract.js (Apache 2.0) with English and Kannada data. Version 1.3, December 2026.</p>`;
 }
 
 // ---------- install ----------
